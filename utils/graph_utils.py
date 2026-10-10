@@ -28,15 +28,16 @@ class node_graph:
         self.prev_diff = self.regular_xyz.unsqueeze(1) - self.prev_neighbor_points
 
     def graph_init(self, xyz, k=8, load_graph_path=None, filename=None, l=0.02):
-        points_np = xyz.detach().cpu().numpy()
+        points_np = xyz.detach().cpu().numpy() # shape (N, 3) where N is the number of GSs
         nbrs = NearestNeighbors(n_neighbors=k+1, algorithm='kd_tree').fit(points_np)
-        self.dist_, self.indices_ = nbrs.kneighbors(points_np)
-        self.dist_ = torch.tensor(self.dist_[:,1:], dtype=torch.float32, requires_grad=False).cuda()
+        self.dist_, self.indices_ = nbrs.kneighbors(points_np) # Numpy arrays of shape (N, k+1) where the first column is the corresponding attribute to itself (0).
+        # Convert to tensor and remove the first column (attribute to itself)
+        self.dist_ = torch.tensor(self.dist_[:,1:], dtype=torch.float32, requires_grad=False).cuda() 
         self.indices_ = torch.tensor(self.indices_[:,1:], device=self.dist_.device, dtype=torch.long)
 
-        self.graph_weights_ = torch.exp(-1 * self.dist_ ** 2 / l ** 2)
-        self.graph_weights_ = self.graph_weights_ / self.graph_weights_.sum(dim=1, keepdim=True)
-        self.graph_weights_ = self.graph_weights_.unsqueeze(-1) 
+        self.graph_weights_ = torch.exp(-1 * self.dist_ ** 2 / l ** 2) # element-wise operation for Tensor object
+        self.graph_weights_ = self.graph_weights_ / self.graph_weights_.sum(dim=1, keepdim=True) # normalization
+        self.graph_weights_ = self.graph_weights_.unsqueeze(-1) # change shape from (N, k) to (N, k, 1) for broadcasting in loss computation
         self.indices_ = self.indices_.to(dtype=torch.long).detach()
 
         if load_graph_path:

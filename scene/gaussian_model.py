@@ -107,6 +107,8 @@ class GaussianModel:
         self.denom = denom
         self.optimizer.load_state_dict(opt_dict)
 
+    # Use property decorators to provide a more user-friendly interface for accessing the model's attributes
+    # Call these lite getters by `gaussian_model.get_scaling` and execute the corresponding functions.
     @property
     def get_scaling(self):
         return self.scaling_activation(self._scaling)
@@ -369,11 +371,12 @@ class GaussianModel:
 
     def _prune_optimizer(self, mask):
         optimizable_tensors = {}
-        for group in self.optimizer.param_groups:
-            stored_state = self.optimizer.state.get(group['params'][0], None)
+        for group in self.optimizer.param_groups: # use the param_groups to iterate over the optimizer's nn.Parameter objects within a list.
+            stored_state = self.optimizer.state.get(group['params'][0], None) # get the optimizer state of the specific nn.Parameter in the state dict, which is a dict with param objects as keys.
             if stored_state is not None:
-                stored_state["exp_avg"] = stored_state["exp_avg"][mask]
-                stored_state["exp_avg_sq"] = stored_state["exp_avg_sq"][mask]
+                # Use state dict with keys like 'step', 'exp_avg', 'exp_avg_sq', etc. to store the Adam state for each param 
+                stored_state["exp_avg"] = stored_state["exp_avg"][mask] # exp_avg is the first moment of the gradient which means the average of accumulated past gradients, make gradient direction smooth and stable. 
+                stored_state["exp_avg_sq"] = stored_state["exp_avg_sq"][mask] # exp_avg_sq means the square average of the gradients, control the step size of the parameter update withoud direction, make the optimization more stable and avoid overshooting.
 
                 del self.optimizer.state[group['params'][0]]
                 group["params"][0] = nn.Parameter((group["params"][0][mask].requires_grad_(True)))
@@ -386,7 +389,8 @@ class GaussianModel:
         return optimizable_tensors
 
     def prune_points(self, mask):
-        valid_points_mask = ~mask
+        # Opposite of boolean from the input mask
+        valid_points_mask = ~mask # True for points to keep，means valid points
         optimizable_tensors = self._prune_optimizer(valid_points_mask)
 
         self._xyz = optimizable_tensors["xyz"]
@@ -524,6 +528,7 @@ class GaussianModel:
         self.xyz_gradient_accum[update_filter] += torch.norm(viewspace_point_tensor.grad[update_filter,:2], dim=-1, keepdim=True)
         self.denom[update_filter] += 1
 
+    # Set the selective params grad as 0.
     def lock_gradient(self, lock_xyz = False, lock_features = False, lock_opacity = False, lock_scaling = False, lock_rotation = False):
         if self._xyz.grad!= None:
             if lock_xyz:

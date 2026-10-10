@@ -129,6 +129,8 @@ def training_joint(dataset, opt, pipe, lossp, testing_iterations, debug_from, is
             # Log and save
             training_report(tb_writer, joint_gaussian, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background))
 
+            # Densification only for the start frame
+            # Normal densification and pruning of the Gaussians based on the visibility of the current view and radii of the Gaussians in the image space.
             if is_start_frame and iteration < opt.densify_until_iter:
                 # Keep track of max radii in image-space for pruning
                 joint_gaussian.max_radii2D[visibility_filter] = torch.max(joint_gaussian.max_radii2D[visibility_filter], radii[visibility_filter])
@@ -140,18 +142,23 @@ def training_joint(dataset, opt, pipe, lossp, testing_iterations, debug_from, is
 
                 if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
                     joint_gaussian.reset_opacity()
-                
+
+            # Control the number of Gaussians to a target number
+            # Select GS based on the pruning scale used on the GS ids without thinking the geometry of the GSs. 
+            # This is a simple way to reduce the number of GSs to a target number.
             if iteration == opt.densify_until_iter and is_start_frame:
                 points_num = joint_gaussian._xyz.shape[0]
-                prune_scale = int(points_num // opt.joint_gs_num)
+                prune_scale = int(points_num // opt.joint_gs_num) # '//' means integer division.
                 prune_scale = max(prune_scale, 1)
-                prune_mask = torch.ones(points_num, dtype=torch.bool, device=joint_gaussian._xyz.device)
-                prune_mask[::prune_scale] = False
+                prune_mask = torch.ones(points_num, dtype=torch.bool, device=joint_gaussian._xyz.device) # True is default.
+                prune_mask[::prune_scale] = False # use slice operation(tensor[start:stop:step]) to select every prune_scale-th element to False
                 joint_gaussian.prune_points(prune_mask)
 
+            # Update the model parameters using the optimizer and zero the gradients for the next iteration
             if iteration < opt.iterations:
-                if  is_start_frame==False:
-                    joint_gaussian.lock_gradient( lock_opacity = True, lock_scaling= True, lock_features= True)       
+                # For the rest of the training frames, set the corresponding params grad as 0.
+                if is_start_frame==False:
+                    joint_gaussian.lock_gradient(lock_opacity = True, lock_scaling= True, lock_features= True)       
                 joint_gaussian.optimizer.step()
                 joint_gaussian.optimizer.zero_grad(set_to_none = True)
 
@@ -159,12 +166,10 @@ def training_joint(dataset, opt, pipe, lossp, testing_iterations, debug_from, is
     
     if is_start_frame:
         joint_graph.graph_init(joint_gaussian.get_xyz, k = 8)
-    
+
+    # After the training of current frame, we set up the regularization term for the next frame's training.
     joint_graph.regular_term_setup(joint_gaussian, velocity_option=True, warpDQB=warpDQB)
-    
-
-
-
+ 
 def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_start_frame, frame_idx = 1, args = None):
     CONSOLE.log("Training skin:", frame_idx)
     ply_path = args.ply_path
@@ -175,13 +180,14 @@ def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_
     
     skin_gaussian = GaussianModel(dataset.sh_degree)
 
+    # Get relative transformation between the current frame and the last frame based on joints
     if not is_start_frame:
         warpDQB.loadMotion(args.motion_folder, frame_idx,  sequential = args.seq, start_frame=args.frame_st)
 
     scene = Scene(dataset, skin_gaussian, dynamic_training = True, load_frame_id = frame_idx, ply_path = ply_path, parallel_load=parallel_load, stage = 2, warpDQB = warpDQB, seq=args.seq)
 
     if is_start_frame == False and subseq_iters:
-            opt.position_lr_max_steps = subseq_iters
+        opt.position_lr_max_steps = subseq_iters
 
     if is_start_frame:
         skin_gaussian = GaussianModel(dataset.sh_degree)
@@ -286,8 +292,6 @@ def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_
     skin_graph.regular_term_setup(skin_gaussian, velocity_option=False)
     if not is_start_frame:
         warpDQB.save_motion(frame_idx, os.path.join(dataset.model_path, "joint_opt"))
-
-
 
 def training_report(tb_writer, gaussian, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs):
     if tb_writer:

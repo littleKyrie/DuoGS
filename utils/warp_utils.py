@@ -30,30 +30,39 @@ class Warpper():
         return next_frame_idx
     
     def loadMotion(self, motionFolder, frame_idx, sequential = False, start_frame = 0):
+        # Get the index of the last frame as start frame
         last_idx = self.compute_last_frame(frame_idx)
         start_frame = last_idx if (sequential and last_idx > start_frame) else start_frame
 
+        # Load joint GS of start frame
         src = os.path.join(motionFolder, 'ckt', f'point_cloud_{start_frame}.ply')
-        self.src_gs = torch.from_numpy( read_ply_and_export_matrix(src)).cuda().to(torch.float32)
-        self.current_xyz = self.src_gs[:, :3]
+        self.src_gs = torch.from_numpy(read_ply_and_export_matrix(src)).cuda().to(torch.float32)
+        self.current_xyz = self.src_gs[:, :3] # extract and save position param of each original src_GS
 
+        # Load joint GS of current frame
         dst = os.path.join(motionFolder, 'ckt', f'point_cloud_{frame_idx}.ply')
-        self.dst_gs = torch.from_numpy( read_ply_and_export_matrix(dst)).cuda().to(torch.float32)
-        self.next_xyz = self.dst_gs[:, :3]
+        self.dst_gs = torch.from_numpy(read_ply_and_export_matrix(dst)).cuda().to(torch.float32)
+        self.next_xyz = self.dst_gs[:, :3] # extract and save position param of each original dst_GS
+
         self.current_number = self.src_gs.shape[0]
         self.next_number = self.dst_gs.shape[0]
-
         self.gaussian_number = min(self.src_gs.shape[0], self.dst_gs.shape[0])
-        
+
+        # Preserve only the first gaussian_number of src_gs and dst_gs 
         self.src_gs = self.src_gs[:self.gaussian_number]
         self.dst_gs = self.dst_gs[:self.gaussian_number]
 
+        # Preserve the real joint positions
         self.joint = self.src_gs[:, :3]
+
+        # Compute the relative transformation between src_gs and dst_gs
+        # Rotaion
         rel_rotations = quaternion_multiply(norm_quaternion(self.dst_gs[:, -4:]), quaternion_inverse(self.src_gs[:, -4:]))
         rel_rotations = norm_quaternion(rel_rotations)
-        rel_rots = build_rotation(rel_rotations)
+        rel_rots = build_rotation(rel_rotations) # (N, 3, 3)
 
-        src_xyz = self.src_gs[:, :3].reshape(-1, 3, 1)
+        # Translation
+        src_xyz = self.src_gs[:, :3].reshape(-1, 3, 1) # (N, 3) -> (N, 3, 1), make position a column vector for matrix multiplication
         dst_xyz = self.dst_gs[:, :3].reshape(-1, 3, 1)
         rel_xyz = dst_xyz - torch.einsum("ijk,ikn->ijn", rel_rots, src_xyz)
 
