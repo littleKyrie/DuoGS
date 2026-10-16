@@ -259,6 +259,7 @@ class GaussianModel:
                                                     lr_final=training_args.position_lr_final_t2*self.spatial_lr_scale ,
                                                     lr_delay_mult=training_args.position_lr_delay_mult,
                                                     max_steps=training_args.position_lr_max_steps)
+    
     def update_learning_rate(self, iteration):
         ''' Learning rate scheduling per step '''
         for param_group in self.optimizer.param_groups:

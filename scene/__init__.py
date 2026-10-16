@@ -86,19 +86,21 @@ class Scene:
     
         if self.dynamic_training:
             try:
+                # Training skins
                 if self.stage == 2:
                     CONSOLE.log("loading motion from control point")
                     # Only process the second frame after the joint and skin points of the first frame has been initialized
                     # Build the KNN mapping between the skin points and the joints
                     # And fix it so that the skin points are always mapped to the same joints in all the next frame
                     if load_frame_id == warpDQB.stFrame_ + warpDQB.step_:
-                        warpDQB.skin2JointInterpolation(warpDQB.raw_xyz )
+                        warpDQB.skin2JointInterpolation(warpDQB.raw_xyz)
 
                     if seq:
                         # Load the point cloud from the previous frame and apply warping
                         self.gaussians.load_ply(os.path.join(self.model_path,
                                                                     "ckt",
                                                                     "point_cloud_%d.ply") % (load_frame_id - warpDQB.step_), self.cameras_extent)
+                        # Initialize the positions and rotaions of current skin points
                         warpDQB.warping(self.gaussians, self.gaussians._xyz, self.gaussians._rotation)
                     else:
                         # Load the point cloud from the starting frame and apply warping
@@ -106,17 +108,18 @@ class Scene:
                                                                     "ckt",
                                                                     "point_cloud_%d.ply") % (warpDQB.stFrame_), self.cameras_extent)
                         warpDQB.warping(self.gaussians, warpDQB.raw_xyz, warpDQB.raw_rot)
-
+                # Training joints
                 else:
                     # Load the point cloud from the previous frame and apply explicit velocity-based warping
                     self.gaussians.load_ply(os.path.join(self.model_path,
                                                                 "ckt",
                                                                 "point_cloud_%d.ply") % (load_frame_id - warpDQB.step_), self.cameras_extent)
+                    # Initialize the positions of current joint points
                     with torch.no_grad():
                         self.gaussians._xyz += warpDQB.xyz_velocity
                
             except:
-                # Mainly used for is_start_frame == True
+                # Mainly used for is_start_frame == True for both joints and skins.
                 # Or all the other cases where the selective point cloud could not be loaded 
                 CONSOLE.log("Could not load dynamic_training point cloud, creating from scratch")
                 self.gaussians.create_from_pcd(scene_info.point_cloud, self.cameras_extent)

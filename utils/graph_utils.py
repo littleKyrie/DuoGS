@@ -27,12 +27,13 @@ class node_graph:
         self.prev_neighbor_points = self.regular_xyz[self.indices_]
         self.prev_diff = self.regular_xyz.unsqueeze(1) - self.prev_neighbor_points
 
+    # Save the graph structure and weights to the corresponding GS itself for first frame.
     def graph_init(self, xyz, k=8, load_graph_path=None, filename=None, l=0.02):
         points_np = xyz.detach().cpu().numpy() # shape (N, 3) where N is the number of GSs
         nbrs = NearestNeighbors(n_neighbors=k+1, algorithm='kd_tree').fit(points_np)
-        self.dist_, self.indices_ = nbrs.kneighbors(points_np) # Numpy arrays of shape (N, k+1) where the first column is the corresponding attribute to itself (0).
+        self.dist_, self.indices_ = nbrs.kneighbors(points_np) # Numpy arrays of shape (N, k+1) where the first column is the corresponding attribute to itself (0). Because the point is its own nearest neighbor.
+        self.dist_ = torch.tensor(self.dist_[:,1:], dtype=torch.float32, requires_grad=False).cuda() # 
         # Convert to tensor and remove the first column (attribute to itself)
-        self.dist_ = torch.tensor(self.dist_[:,1:], dtype=torch.float32, requires_grad=False).cuda() 
         self.indices_ = torch.tensor(self.indices_[:,1:], device=self.dist_.device, dtype=torch.long)
 
         self.graph_weights_ = torch.exp(-1 * self.dist_ ** 2 / l ** 2) # element-wise operation for Tensor object
@@ -106,13 +107,14 @@ class node_graph:
         loss = torch.sum((self.graph_weights_ * (offset) ** 2).sum(2).sum(1)).mean()
 
         return loss
-    
+
+    # Constraint the params below maintain the same value as the previous frame.   
     def compute_regular_loss(self, GaussianModel):
         loss_features_dc = torch.norm(GaussianModel._features_dc - self.regular_features_dc, p = 2)
         loss_features_rest = torch.norm(GaussianModel._features_rest - self.regular_features_rest, p = 2)
         loss_scaling = torch.norm(GaussianModel._scaling - self.regular_scaling, p = 2)
         loss_opacity = torch.norm(GaussianModel._opacity - self.regular_opacity, p = 2)
-        regular_loss_pos =  ( loss_opacity + loss_scaling) 
+        regular_loss_pos =  (loss_opacity + loss_scaling) 
         regular_loss_color = (loss_features_dc + loss_features_rest ) 
 
         return regular_loss_pos, regular_loss_color

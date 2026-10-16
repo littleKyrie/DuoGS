@@ -119,8 +119,6 @@ def get_combined_args(parser : ArgumentParser):
     return Namespace(**merged_dict)
 
 
-
-
 class LossParamsS1(ParamGroup):
     def __init__(self, parser):
         self.regular_term = False
@@ -137,8 +135,6 @@ class LossParamsS1(ParamGroup):
         self.scaling_threshold = 5
 
         super().__init__(parser, "Loss Parameters")
-
-
 
 
 class LossParamsS2():

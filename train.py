@@ -167,7 +167,7 @@ def training_joint(dataset, opt, pipe, lossp, testing_iterations, debug_from, is
     if is_start_frame:
         joint_graph.graph_init(joint_gaussian.get_xyz, k = 8)
 
-    # After the training of current frame, we set up the regularization term for the next frame's training.
+    # After the training of current frame, we set up the regularization term for computaion of regular_loss.
     joint_graph.regular_term_setup(joint_gaussian, velocity_option=True, warpDQB=warpDQB)
  
 def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_start_frame, frame_idx = 1, args = None):
@@ -274,9 +274,10 @@ def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_
                     skin_gaussian.reset_opacity()
             
             if iteration < opt.iterations:
-                    skin_gaussian.optimizer.step()
-                    skin_gaussian.optimizer.zero_grad(set_to_none = True)
-                    
+                skin_gaussian.optimizer.step()
+                skin_gaussian.optimizer.zero_grad(set_to_none = True)
+
+        # Update positions and rotations of the skin points for forward and backward.        
         if not is_start_frame:
             if args.seq:
                 warpDQB.warping(skin_gaussian, skin_gaussian.raw_xyz, skin_gaussian.raw_rot)
@@ -288,8 +289,10 @@ def training_skin(dataset, opt, pipe, lossp, testing_iterations, debug_from, is_
     if is_start_frame:
         warpDQB.record_gaussian(skin_gaussian)
         skin_graph.graph_init(skin_gaussian.get_xyz)
-        
+
+    # After the training of current frame, we set up the regularization term for computaion of regular_loss.    
     skin_graph.regular_term_setup(skin_gaussian, velocity_option=False)
+    
     if not is_start_frame:
         warpDQB.save_motion(frame_idx, os.path.join(dataset.model_path, "joint_opt"))
 
