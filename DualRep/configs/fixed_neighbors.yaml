@@ -1,0 +1,5 @@
+# A0: same owner and reference-neighbor IDs, frame-dependent weights and transforms.
+extends: local_anchor.yaml
+skins:
+  position:
+    neighbor_mode: fixed

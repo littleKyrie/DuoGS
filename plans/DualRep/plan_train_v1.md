@@ -1,7 +1,7 @@
 # DualRep 两阶段训练整合方案
 
 日期：2026-10-26  
-状态：v1 设计方案，已按后续讨论修订，尚未实现；本轮只更新本文，不涉及训练代码修改。  
+状态：v1 设计方案；2026-10-27 已按后续授权实现 `DualRep/` 的 A 方案及合成逻辑检查，并增加阶段一完整 checkpoint 恢复和 `-s/--source_path`、`-m/--model_path` 入口。运行与实现边界见 [implementation_v1.md](implementation_v1.md)。下文“本轮只更新文档”等语句保留为方案制定时的历史范围；当前执行范围以用户后续代码实现授权为准，真实训练仍由用户手动完成。
 文档位置：`plans/DualRep/plan_train_v1.md`；实验代码工作区：项目根目录下的 `DualRep/`。  
 Baseline：当前工作区 DuoGS，参考提交 `dd22624`。  
 参考实现：`E:/3dgs-exp/FreeTimeGSPlusPlus`，简称 ftgspp，参考提交 `825498e`。
@@ -116,7 +116,7 @@ flowchart TD
 
 ### 5.1 执行策略
 
-最小改动方案优先由 `DualRep` 的新调度器启动原 `train.py --training_mode 1`，完成整个 `[frame_st, frame_ed)` 序列。采用独立进程复用现有入口，可避免 `training_joint()` 对模块级 `warpDQB/joint_graph` 状态的依赖扩散到新模块。
+按最新约定，原 DuoGS 文件保持不变。将原 `training_joint()` 和必要辅助函数复制到 `DualRep/joints/baseline_train.py`，由 DualRep 的独立进程调用本地副本，完成整个 `[frame_st, frame_ed)` 序列。checkpoint、模块级 `warpDQB/joint_graph` 上下文和恢复调度全部在 DualRep 内处理；无需执行或修改根目录 `train.py`。
 
 建议输出到 `<run>/stage1/track/ckt/point_cloud_<f>.ply`，原始训练入口的输出目录和 `--motion_folder` 显式传入。这里仅定义未来入口的行为，本次不新增执行脚本。
 
@@ -389,7 +389,11 @@ DualRep/
   core/
     types.py                    # 少量公共数据结构及必要接口约定
   joints/
-    baseline_runner.py          # 原 joints-only CLI 调度
+    baseline_runner.py          # 调度 DualRep 内的 joints 训练副本
+    baseline_train.py           # 从原代码复制的 joints 循环，本地 checkpoint hooks
+    baseline_provenance.json    # 原始版本、文件 hash 与复制范围
+    stage1.py                   # 本地训练副本的进程包装器
+    resume.py                   # 完整帧内/帧间恢复状态
     sequence.py                 # 冻结轨迹 provider、身份/生命周期
     storage.py                  # 按帧分片、CPU/磁盘缓存
   skins/
@@ -422,15 +426,15 @@ DualRep/
 
 只实现当前实验需要的文件，不提前建立空的 B/C/D 目录或完整插件框架。将来增加 `soft_local/`、`free_prior/` 时，与 `local_anchor/` 并列。公共结构保持少量、明确，避免为了可替换性重构整个 baseline。
 
-建议从项目根目录以 `python -m DualRep.train ...` 导入新工作区。这样能访问项目根目录下的 `scene/utils/gaussian_renderer` 等包，也能通过 `DualRep.utils` 使用实验工具，避免同名 `utils` 导入混淆。原 joints CLI 如需子进程调用，显式指定项目根工作目录和原脚本路径。
+建议从项目根目录以 `python -m DualRep.train ...` 导入新工作区。这样能只读访问项目根目录下的 `scene/utils/gaussian_renderer` 等包，也能通过 `DualRep.utils` 使用实验工具，避免同名 `utils` 导入混淆。joints 子进程显式使用项目根工作目录，执行 DualRep 内的训练副本。
 
 ### 10.2 现有实现的复用原则
 
-1. 第一阶段调用原 CLI 的 joints-only 模式，保留当前 loss、图约束、初始化与跟踪实现；新增逻辑优先为调度、数据契约及检查。
+1. 第一阶段使用原 joints 训练函数的本地副本，保持 loss、图约束、初始化与跟踪算法；恢复和调度改动全部放在 DualRep 内，原入口保持不变。
 2. 原 `Warpper` 完整定义、`training_skin()`、`training_setup_t2_control()` 等即使新主路径暂时不用，也保留原实现，供 baseline 和后续实验调用。
 3. 优先直接导入已有纯计算函数；需要调整梯度、设备或返回结构时，用新模块适配，避免另写一套几乎相同的数学函数。旧函数行为不适用时才新增实现，并说明差异，例如旧 `warping()` 对输入位置的 detach。
 4. 二阶段通过轻量状态视图提供现有渲染器所需接口；默认不改 rasterizer、根目录模型或损失文件。
-5. 若最终确需修改共享函数，则记录修改位置与调用者，保留原调用的默认语义；不删除“暂时未使用”的根目录函数或依赖。
+5. 若实验需要改写共享函数，在 DualRep 内建立对应副本或适配器，并记录来源与差异；原版共享文件及“暂时未使用”的函数和依赖保持不变。
 6. 依赖方向保持 `DualRep -> 原项目`。原 `train.py/scene/utils` 不反向导入实验模块，保证移除实验工作区不破坏 baseline。
 
 不直接整体移植 ftgspp 的运行环境。当前 ftgspp 声明 Python 3.12、Torch 2.6/CUDA 12.4、NumPy 2.x，并对 relocation 的 gsplat 版本有要求；DuoGS 当前 requirements 使用 NumPy 1.26.4。优先在 DuoGS 环境移植所需时间公式、采样和损失组织，保留既有 rasterizer，逐项评估新增依赖。
@@ -503,7 +507,7 @@ train -> skins.trainer -> 已选择的位置策略 -> joints provider
 | 步骤 | 交付目标 | 助手负责的逻辑检查 | 用户负责的实际验证 |
 | --- | --- | --- | --- |
 | P0：数据与轨迹契约 | 标定/图片/点云备用、时间与身份接口 | 合成输入的 real/random 分支、无效输入诊断、时间步长换算 | 实际数据标定、初始点云与图像对应 |
-| P1：joints 调度 | 复用原 joints-only 入口 | mock 子进程核对参数、工作目录、完成交接及失败处理；不执行真实命令 | 完整阶段一运行、baseline 跟踪效果 |
+| P1：joints 调度 | 执行保持原算法的 DualRep joints 副本 | mock 子进程、源函数 AST 一致性、原文件 hash、完整交接与失败处理；不执行真实训练 | 完整阶段一运行、baseline 跟踪效果 |
 | P2：skins 初始化 | 多帧种子、预算及时间参数 | 小样本 owner/ref_frame 合法性、数量上限、时宽激活和序列覆盖 | 实际密度及初始化覆盖 |
 | P3：映射与空间求值 | 局部 KNN、变形和 renderer 视图 | 单位/平移/旋转变换，访问次序无关，候选切换，权重和旋转有效性 | 接触、遮挡及大运动场景的稳定性 |
 | P4：受限优化逻辑 | 参数组、loss 和梯度通路 | joints 无梯度、局部修正非零梯度、位移上界、正确损失缩放；不更新模型 | 阶段二训练是否收敛及细节质量 |

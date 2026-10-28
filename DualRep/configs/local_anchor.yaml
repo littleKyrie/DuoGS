@@ -1,0 +1,10 @@
+extends: base.yaml
+skins:
+  position:
+    neighbor_mode: dynamic
+    k: 8
+    candidate_hops: 2
+    candidate_limit: 64
+    offset_radius: 0.25
+    max_log_scale: 0.69314718056
+    max_rotation_degrees: 15.0

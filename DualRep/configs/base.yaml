@@ -1,0 +1,29 @@
+# Run from the project root. All time values below are in seconds.
+data:
+  source_path: ""
+  frame_st: 0
+  frame_ed: 100
+  frame_step: 1
+  fps: 30.0
+  format: auto
+  resolution: 1
+  white_background: true
+  eval: false
+  allow_random_init: true
+joints:
+  checkpoint_every: 1000
+skins:
+  strategy: local_anchor
+  budget: 120000
+  keyframe_stride: 1
+  sigma_init: 0.1
+  max_duration: 1.0
+train:
+  device: cuda
+  relocation: false
+  iterations: 30000
+memory:
+  joint_cache_frames: 2
+  mapping_cache_frames: 1
+  query_chunk: 4096
+  image_cache_views: 0
