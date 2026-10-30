@@ -1,37 +1,19 @@
-# [SIGGRAPH Asia 2024] Robust Dual Gaussian Splatting for Immersive Human-centric Volumetric Videos
-[Yuheng Jiang](https://nowheretrix.github.io/), [Zhehao Shen](https://moqiyinlun.github.io/), [Yu Hong](https://github.com/xyi1023), [Chengcheng Guo](https://github.com/gcccccccccccc12345), [Yize Wu](https://github.com/wuyize25), [Yingliang Zhang](https://scholar.google.com/citations?user=SJJwxTQAAAAJ&hl=en), [Jingyi Yu](https://faculty.sist.shanghaitech.edu.cn/yujingyi/), [Lan Xu](http://xu-lan.com/)<br>
-| [Webpage](https://nowheretrix.github.io/DualGS/) | [Full Paper](https://arxiv.org/abs/2409.08353) |
-[Video](https://youtu.be/vwDE8xr78Bg) |
-<br>
-![Teaser image](assets/teaser.png)
+# Duo Gaussian Splatting
 
 ## Overview
-Official implementation of [DualGS](https://arxiv.org/abs/2409.08353) (Robust Dual Gaussian Splatting for Immersive Human-centric Volumetric Videos)
-
-We present a novel Gaussian-Splatting-based approach, dubbed DualGS, for real-time and high-fidelity playback of complex human performance with excellent compression ratios. Our key idea in DualGS is to separately represent motion and appearance using the corresponding skin and joint Gaussians. Such an explicit disentanglement can significantly reduce motion redundancy and enhance temporal coherence. We begin by initializing the DualGS and anchoring skin Gaussians to joint Gaussians at the first frame. Subsequently, we employ a coarse-to-fine training strategy for frame-by-frame human performance modeling. It includes a coarse alignment phase for overall motion prediction as well as a fine-grained optimization for robust tracking and high-fidelity rendering.
-<details open>
-<summary style="cursor: pointer; font-weight: bold; color: #0366d6;">Show/Hide</summary>
-<div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px;">
-  <img src="assets/piano.webp" alt="Piano" style="width: 32.5%; height: auto; object-fit: contain;">
-  <img src="assets/flute.webp" alt="Flute" style="width: 32.5%; height: auto; object-fit: contain;">
-  <img src="assets/guitar.webp" alt="Guitar" style="width: 32.5%; height: auto; object-fit: contain;">
-</div>
-</details>
+DuoGS forked from [DualGS](https://arxiv.org/abs/2409.08353) (Robust Dual Gaussian Splatting for Immersive Human-centric Volumetric Videos)
 
 ## Cloning the Repository
 
 The repository contains submodules, thus please check it out with 
 ```shell
 # HTTPS
-git clone https://github.com/HiFi-Human/DualGS.git --recursive
-```
-or
-```shell
-# SSH
-git clone git@github.com:HiFi-Human/DualGS.git --recursive
+git clone https://github.com/littleKyrie/DuoGS.git --recursive
 ```
 
 ## Setup
+
+### Setup with Conda (original)
 
 Our provided install method is based on Conda package and environment management:
 
@@ -49,6 +31,95 @@ pip install submodules/fused-ssim
 pip install -r requirements.txt
 ```
 
+### Setup with uv (alternative)
+
+The uv recipe uses **Python 3.12 / PyTorch 2.7.0 / CUDA 12.8** for both DuoGS and `DualRep`, including **Windows with NVIDIA RTX 50-series GPUs**. PyTorch 2.7 adds [Blackwell support and CUDA 12.8 wheels](https://pytorch.org/blog/pytorch-2-7/). The original Conda recipe above remains available for the older baseline. Run all commands from the repository root. This recipe uses the `uv pip` interface; no `pyproject.toml`, `uv sync`, or Conda environment is required.
+
+**System prerequisites:** an NVIDIA GPU and driver compatible with CUDA 12.8, the **CUDA 12.8 Toolkit** including `nvcc`, and a CUDA-compatible C++ compiler. On Windows, run the extension build steps in an x64 MSVC developer shell with a compiler supported by CUDA 12.8; on Linux, use a supported GCC/G++ toolchain. uv installs Python packages, not the system CUDA compiler or GPU driver. See the [PyTorch CUDA extension documentation](https://docs.pytorch.org/docs/2.7/cpp_extension.html).
+
+#### 1. Install uv and initialize submodules
+
+Install uv using the [official instructions](https://docs.astral.sh/uv/getting-started/installation/). For Windows PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+For Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Open a new shell if needed so `uv` is on `PATH`, then initialize the registered submodules:
+
+```shell
+git submodule update --init --recursive
+```
+
+Use this repository's local `diff-gaussian-rasterization`, `simple-knn`, and `fused-ssim` sources. In particular, retain the bundled rasterizer required by DuoGS rather than substituting a different rasterizer release.
+
+#### 2. Create the environment and install Python dependencies
+
+Create a fresh environment for this stack. If `.venv` already contains the CUDA 11.8 baseline, retain it for existing runs and use a different directory (for example `.venv-cu128`) in every command below. Do not reuse extensions compiled for a different PyTorch/CUDA combination.
+
+```shell
+uv python install 3.12
+uv venv --python 3.12 .venv
+uv pip install --python .venv --torch-backend cu128 -r requirements-uv.txt
+```
+
+[requirements-uv.txt](requirements-uv.txt) includes the shared [requirements.txt](requirements.txt), pins `torch==2.7.0+cu128`, `torchvision==0.22.0+cu128`, and `torchaudio==2.7.0+cu128`, and installs the extension build requirements. The shared file retains NumPy 1.26.4 and `opencv-python<4.12` to keep the NumPy 1.x baseline during this migration; it intentionally leaves the PyTorch selection to the installation recipe. Build-tool pins are retained. These files are direct dependency recipes, not a complete transitive lockfile.
+
+`--python .venv` explicitly selects this environment even if a Conda environment is active. Use a recent uv with `--torch-backend` support. The explicit `cu128` backend selects the official CUDA 12.8 wheels for Windows/Linux instead of choosing a build from the installed driver. See [uv's PyTorch integration](https://docs.astral.sh/uv/guides/integration/pytorch/) and [PyTorch's previous-version combinations](https://pytorch.org/get-started/previous-versions/#v270).
+
+#### 3. Select the CUDA Toolkit and build local extensions
+
+Set `CUDA_HOME` to the actual CUDA 12.8 Toolkit location and verify `nvcc`. For Windows PowerShell:
+
+```powershell
+$env:CUDA_HOME = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+$env:PATH = "$env:CUDA_HOME\bin;$env:PATH"
+nvcc --version
+```
+
+For Linux:
+
+```bash
+export CUDA_HOME=/usr/local/cuda-12.8
+export PATH="$CUDA_HOME/bin:$PATH"
+nvcc --version
+```
+
+After the Python dependencies are installed, build the three extensions separately:
+
+```shell
+uv pip install --python .venv --no-build-isolation --no-deps --reinstall --no-cache ./submodules/diff-gaussian-rasterization
+uv pip install --python .venv --no-build-isolation --no-deps --reinstall --no-cache ./submodules/simple-knn
+uv pip install --python .venv --no-build-isolation --no-deps --reinstall --no-cache ./submodules/fused-ssim
+uv pip check --python .venv
+```
+
+The extension setup code needs the already-installed torch and build tools. `--no-build-isolation` makes those available, while `--no-deps` keeps this build step from replacing the selected package stack. `--reinstall --no-cache` forces a fresh extension package build instead of reusing a cached wheel from the old stack. Also remove any old local `build/` output in these extension source directories before rebuilding after a version change. This is why local extensions are installed after, and separately from, `requirements-uv.txt`. See [uv's build-isolation guidance](https://docs.astral.sh/uv/concepts/projects/config/#disabling-build-isolation).
+
+#### 4. Check imports and run commands with the environment's Python
+
+No shell activation is needed when using the interpreter explicitly. On Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import torch, torchvision, torchaudio; import diff_gaussian_rasterization, simple_knn._C, fused_ssim; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+.\.venv\Scripts\python.exe -m DualRep.train --dry-run -s E:/path/to/data -m output/dualrep_v1
+```
+
+On Linux:
+
+```bash
+.venv/bin/python -c "import torch, torchvision, torchaudio; import diff_gaussian_rasterization, simple_knn._C, fused_ssim; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+.venv/bin/python -m DualRep.train --dry-run -s /path/to/data -m output/dualrep_v1
+```
+
+For GPU training, the import check should print `2.7.0+cu128 12.8 True`. Use the same interpreter for the original `train.py`, `render.py`, and subsequent DualRep commands. The viewer remains a separate native C++ application. CUDA extension compilation, GPU imports, and training must still be verified on the target machine; a successful dependency resolution does not verify the bundled extensions on RTX 50-series hardware. When continuing an existing run, keep its original Python/PyTorch/CUDA combination and the corresponding extension builds rather than changing versions during checkpoint recovery.
+
 ## Dataset
 Our code mainly evaluated on multi-view human centric datasets including [HiFi4G](https://github.com/moqiyinlun/HiFi4G_Dataset) and [DualGS](https://github.com/xyi1023/DualGS_Dataset) datasets. Please download the data you needed.
 
@@ -65,6 +136,22 @@ The overall file structure is as follows:
 │    │   └──%d.png         - Undistorted maksed RGB images for each view. View number starts from 0.
 │    └── colmap/sparse/0   - Camera extrinsics and intrinsics in Gaussian Splatting format.
 ```
+
+### Extract frames from custom multi-view videos
+
+Run from the repository root. Source frame indices are zero-based; `--start` is inclusive and `--end` is exclusive:
+
+```powershell
+.\.venv\Scripts\python.exe utils/extract_video_frames.py --input "E:\3dgs-exp\datasets\DanceSmash\0722\2026-07-22-213450" --output "data/DanceSmash/0722/2026-07-22-213450/full_scene" --start 100 --end 200 --mask false
+```
+
+This produces `0/001.png`, `0/002.png`, ..., `99/130.png`, plus `frame_manifest.json` recording the original frame indices and FPS. Omit `--output` to use `<repository>/data/test`; use `--keep-frame-ids` to retain source frame numbers. MP4 is selected by default; `--extensions .mp4 .mov .avi` enables other formats supported by the decoder.
+
+FFmpeg is preferred when available; otherwise `--backend auto` uses the existing OpenCV dependency. Use `--backend ffmpeg --ffmpeg "C:/path/to/ffmpeg.exe"` to select FFmpeg explicitly. Extraction runs sequentially by camera and refuses existing frame directories instead of overwriting them.
+
+`--mask true` composites foreground over white using an optional local rembg CPU model, or `--mask-dir` can supply existing masks. Automatic segmentation requires an additional dependency and first-use model weights; it is not needed for normal RGB extraction. See [complete extraction and mask instructions](plans/DualRep/video_extraction.md).
+
+This script prepares images only. Undistortion, centered camera calibration, and an initial point cloud must still be prepared before DuoGS/DualRep training. The source videos are read-only; root `data/` and `output/` are excluded from Git.
 
 ## Training
 

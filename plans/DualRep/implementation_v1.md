@@ -1,6 +1,6 @@
 # DualRep v1 实现、运行与逻辑检查
 
-更新时间：2026-10-28。依据 `plan_train_v1.md` 实现 A：稳定 owner、逐帧局部邻居、有界细节修正。按最新约定，原 DuoGS 源码保持不变；joints 训练循环复制到 `DualRep/joints/baseline_train.py`，checkpoint、恢复和阶段调度的改动全部位于 DualRep 内。此前添加到根目录 `train.py` 的 hook 已移除，该文件已恢复为原始版本。
+更新时间：2026-10-30。依据 `plan_train_v1.md` 实现 A：稳定 owner、逐帧局部邻居、有界细节修正。按最新约定，原 DuoGS 训练源码保持不变；joints 训练循环复制到 `DualRep/joints/baseline_train.py`，checkpoint、恢复和阶段调度的改动全部位于 DualRep 内。此前添加到根目录 `train.py` 的 hook 已移除，该文件已恢复为原始版本。根 README 与新增 uv 依赖清单提供环境安装入口；共享视频抽帧工具位于 `utils/extract_video_frames.py`。
 
 ## 改动记录与功能恢复索引
 
@@ -9,7 +9,7 @@
 ### 编号、当前状态与历史依据
 
 - `V1-Cxxx` 标识一次代码、配置或测试变更（包括修复、重构及代码注释修改），`V1-Dxxx` 标识一次独立文档或维护约定变更。它们与 A/A0/B/C 实验方案、checkpoint 的 `version=1` 分开使用。
-- 当前代码记录更新至 **V1-C006**：在 V1-C005 的英文注释与语义分组基础上，采用原版 3DGS 风格参考并手动整理参数、状态和公式排版；不设强制行长，不引入自动格式化工具。算法仍保留 V1-C001 的主体设计及 V1-C002 的恢复/CLI 能力，训练组织沿用 V1-C003。独立文档记录更新至 **V1-D006**。下一次代码变更使用 `V1-C007`，下一次独立文档变更使用 `V1-D007`。同一次代码修改所需的文档同步直接记录在该 C 条目下。
+- 当前变更记录更新至 **V1-C009**：新增 DuoGS/DualRep 共用的视频区间抽帧与可选 mask 工具；原有训练源码仍保持 V1-C006 状态，uv 依赖沿用 C008 后的用户当前配置。风格沿用英文注释与手动排版，不设强制行长、不引入自动格式化工具；算法和训练组织仍累积 V1-C001/C002/C003 的实现。独立文档记录更新至 **V1-D006**。下一次代码或依赖配置变更使用 `V1-C010`，下一次独立文档变更使用 `V1-D007`。同一次代码修改所需的文档同步直接记录在该 C 条目下。
 - 下列历史条目于 **2026-10-28 补录**，依据已保留的会话需求、当前源码、第 8/9 节验证记录及 `baseline_provenance.json`，按能够确认的功能批次归并。过去没有逐次保存的编辑顺序、精确时间和中间 diff 不作推断；日期未单独记录的条目明确标为“历史补录”。
 - 记录建立时，Git HEAD 为 `8962272`；`DualRep/` 与本 implementation 文档尚未作为独立改动提交。因此，下面的逻辑编号**不是可直接 checkout 的 Git revision**，也不代表已经保存了各批次的完整历史源码。原 DuoGS 来源 revision/blob/hash 可查 [baseline_provenance.json](../../DualRep/joints/baseline_provenance.json)，该文件用于原训练副本溯源，不能替代整个 DualRep 的版本历史。
 
@@ -21,6 +21,9 @@
 | [V1-C004](#v1-c004) | 按语义整理 26 个模块的函数分组空行，补充简短中文注释；保存整理前源码与可逆补丁。 | 分组保留；注释语言由 C005 更新，历史源码依据继续保留。 |
 | [V1-C005](#v1-c005) | 将 147 条中文代码注释改为英文，更新开发约定，并提供基于指定 3DGS 目录的风格建议。 | 英文注释保留，其余风格参考由 C006 采用。 |
 | [V1-C006](#v1-c006) | 将风格参考写入 AGENTS，手动整理 20 个模块的参数、状态、返回值和公式排版。 | 当前约定；不设强制行长、不引入格式工具，运行语义与签名保持不变。 |
+| [V1-C007](#v1-c007) | 增加 uv 依赖文件、根 README 安装步骤及虚拟环境忽略规则。 | uv 入口保留；默认依赖组合由 C008 更新，旧解析证据保留。 |
+| [V1-C008](#v1-c008) | 核对用户填写的 cu128 三件套，同步公共依赖、uv 注释和 README。 | 当前默认依赖；Windows/Linux Python 3.10 解析通过，未实际安装或编译。 |
+| [V1-C009](#v1-c009) | 新增共享抽帧脚本：原始视频区间、逐时间多机位 PNG、可选白底 mask、清单与防覆盖。 | 13 项合成视频检查通过；不改变训练逻辑，不处理实际视频。 |
 | [V1-D001](#v1-d001) | 补充模块职责、调用链及实现 report。 | 已融入第 9 节。 |
 | [V1-D002](#v1-d002) | 增加 A0/A/B/C 编号与实现状态说明。 | 已保留在方案编号说明中。 |
 | [V1-D003](#v1-d003) | 补充配置注释、参数计算及与 ftgspp 的来源关系。 | 已保留在第 2 节。 |
@@ -96,6 +99,44 @@
 - **验证与兼容：** 现有 40 项 CPU 合成检查及语法检查通过；全部 46 个 Python 文件的 AST、可执行 token 序列与整理前一致。14 个阶段一源码签名输入及根 `train.py` 保持原始字节，三个 DualRep 签名文件不参与本次排版；YAML 配置值和文件保持不变。未修改原 DuoGS/3DGS 目录，未新增测试函数、依赖或 formatter 配置，未执行训练及参数更新。
 - **源码依据与恢复：** [修改前源码及约定快照](changes/V1-C006/before_sources.zip)、[真实排版补丁](changes/V1-C006/manual_style.patch)、[校验清单](changes/V1-C006/manifest.json) 及 [说明](changes/V1-C006/README.md) 保存本批次依据。可按文件/代码块恢复布局，并同步核对 AGENTS；已有后续逻辑修改时按意图合并，不整文件覆盖。恢复另记新的 C 编号，历史 C004/C005 附件继续保留。
 - **文档同步：** 更新顶部版本指针、本记录、第 0.11 节适用状态以及第 8/9.1 节验证和代码范围说明。
+
+<a id="v1-c007"></a>
+
+#### V1-C007：uv 依赖配置与安装说明（2026-10-29）
+
+- **需求与意图：** 用户希望将原 Conda 环境配置迁移到 uv，并提供对应 requirements 与根 README 安装命令；保留原训练实现及 Conda 路线供对照。
+- **配置变化：** 新增根 [requirements-uv.txt](../../requirements-uv.txt)，复用原 `requirements.txt` 的运行依赖，固定 `torch==2.1.2+cu118`、`torchvision==0.16.2+cu118`、`torchaudio==2.1.2+cu118`；沿用 NumPy 1.26.4，限制 `opencv-python<4.12`，加入兼容旧 PyTorch 扩展构建的 setuptools/wheel/packaging/ninja。原 requirements 文件保持原样，清单是直接依赖配置，不是跨平台全量锁文件。
+- **安装流程：** 根 [README 的 uv 章节](../../README.md#setup-with-uv-alternative) 包含 Windows/Linux uv 安装、子模块初始化、Python 3.10 环境、指定 `cu118` 后端的依赖安装、系统 CUDA_HOME/nvcc 和编译器要求。先安装 torch 与构建工具，再分别用 `--no-build-isolation --no-deps` 构建三个本地 CUDA 扩展，最后检查依赖和导入。所有包安装显式指定 `--python .venv`；`.gitignore` 增加 `.venv/`。
+- **兼容与范围：** 运行源码、算法、配置 YAML、loss、checkpoint schema 和源码签名均未修改。uv 管理 Python 包，不安装系统 CUDA Toolkit、GPU 驱动、C++ 编译器或原生 viewer。迁移已有实验应维持其原 Python/PyTorch/CUDA 和扩展组合；现有恢复版本检查保留，不承诺跨 PyTorch 版本恢复。
+- **本次验证：** uv 0.13.5 的 `uv pip compile` 在 `--python-version 3.10 --python-platform windows/linux --torch-backend cu118 --no-build --no-python-downloads` 下均解析成功，并检查三个 CUDA torch 包、NumPy 和构建工具版本。另在已有临时 CPU 检查环境执行 `uv pip install --python <env-dir> --dry-run --no-deps numpy==1.26.4 --offline`，验证目录形式的 Python 参数可用且计划不改变环境。仅解析/静态检查，没有运行包安装、GPU 导入、扩展编译、训练或参数更新；没有重跑与此变更无关的 40 项合成检查。
+- **当前安装边界：** 工作区中 `simple-knn` 与 `fused-ssim` 子模块未初始化，本次不执行拉取；三个扩展的实际构建和 GPU 验证由用户按 README 在目标机器完成。两个目标平台的解析结果仅作为本次证据，不替代硬件/编译验证。
+- **源码依据与恢复：** [变更附件](changes/V1-C007/README.md) 保存修改前源码/文档、真实补丁、校验清单及 Windows/Linux 依赖解析证据。可以有范围恢复根 README、忽略规则或移除新增 uv 清单；保留原 Conda requirements 与全部 DualRep 运行代码。恢复另记新的 C 编号。
+- **文档同步：** 更新本条、当前版本指针和第 1/8/9.1 节；未改动既有训练流程公式与算法说明。
+
+<a id="v1-c008"></a>
+
+#### V1-C008：同步 PyTorch 2.7.0 / CUDA 12.8（2026-10-29）
+
+- **需求与意图：** 用户需要 Windows + RTX 50 系显卡安装路线，并要求检查两份已部分修改的 requirements。此次直接更新现有 uv 清单，不另建新清单；保留原 Conda 路线与 C007 历史。
+- **配置变化：** 用户填写的 `torch==2.7.0+cu128`、`torchvision==0.22.0+cu128`、`torchaudio==2.7.0+cu128` 与 [PyTorch 官方组合](https://pytorch.org/get-started/previous-versions/#v270) 一致，原样保留。公共 `requirements.txt` 恢复 NumPy 1.26.4 与 `opencv-python<4.12`，用于减少本次迁移变量，不表示 PyTorch 2.7 必须使用 NumPy 1.x。uv 清单引用公共清单，移除重复 OpenCV 项、修正 cu118/旧 PyTorch 注释，保留构建工具约束。PyTorch 选择仍由安装路线控制，公共清单不强行升级旧 Conda 的 torch。
+- **安装流程：** README 的 uv 默认后端改为 `cu128`，CUDA_HOME 改为 12.8，预期输出改为 `2.7.0+cu128 12.8 True`。补充新环境、RTX 50 系背景、系统 Toolkit/驱动/编译器和三个扩展重新构建要求；保留用户其他 README 改动。
+- **兼容与范围：** 仅调整依赖及安装/实现文档。DualRep Python/YAML、原 DuoGS 源码、loss/梯度、checkpoint schema、归档及源码签名保持不变；升级 PyTorch 不代表旧 checkpoint 自动兼容，续训应保留原实验环境。uv 不安装系统 Toolkit、驱动、MSVC 或 viewer。
+- **实际验证：** uv 0.13.5 分别以 `--python-version 3.10 --python-platform windows/linux --torch-backend cu128 --no-build --no-python-downloads` 执行 `uv pip compile requirements-uv.txt`，均成功；确认 cu128 三件套、NumPy 1.26.4、OpenCV 4.11.0.86 及构建工具约束。另核对文件完整性、文档及补丁。未创建环境、安装包、编译扩展、执行 GPU 导入或训练，也未在新环境重跑旧 40 项合成检查；解析成功不代表 RTX 50 系扩展构建已验证。
+- **源码依据与恢复：** [变更附件](changes/V1-C008/README.md) 保存本任务开始时的工作区快照、补丁、校验清单和两平台解析证据。快照已包含用户填写的 cu128 三件套和当时未完成的其他修改，不是 C007 原版；恢复旧 cu118 路线应结合 C007 附件按功能合并。恢复另记 C 编号，保留后续代码。
+- **文档同步：** 更新当前编号、索引及第 1/8/9.1 节；训练算法、公式和模型 YAML 未改变。
+
+<a id="v1-c009"></a>
+
+#### V1-C009：共享多视角视频抽帧与可选 mask（2026-10-30）
+
+- **需求与意图：** 用户手动准备相机参数、同步与片段范围，需要一份位于根 utils 的独立脚本，供原 DuoGS 和 DualRep 共用；原视频只读，mask 可选，同时保留带背景场景的使用方式。
+- **入口与布局：** 新增 [utils/extract_video_frames.py](../../utils/extract_video_frames.py)，参数为输入目录、默认 `data/test` 的输出目录、零基 `[start,end)`、默认 false 的 mask。仅扫描当前层 MP4，允许扩展后缀；同一时刻写入 `<frame>/<video_stem>.png`。默认从 0 重编号，可用 `--keep-frame-ids` 保留原帧号；`frame_manifest.json` 保存源帧映射、FPS、输出范围和 mask 信息。
+- **解码与失败边界：** auto 优先 FFmpeg，无可执行文件时使用现有 OpenCV。FFmpeg 按解码帧号过滤，OpenCV 顺序读取，均不重采样或补帧。一次处理一路相机、单张图像；暂存在输出目录下，全部相机解码/分割成功后发布帧目录并最后写清单。已有数字目录或清单时拒绝覆盖；输入输出不能相同或嵌套。文件系统错误或发布阶段中断仍可能留下未完成目录，需要人工检查后换新输出。
+- **mask 方式：** false 保留 RGB 背景，不导入分割模型；true 可以读取 `<mask-dir>/<原视频帧号>/<机位>.png`，或通过可选 rembg 的本地 CPU 模型生成人物 mask，最终写白底 RGB。自动模型 session 复用，首次使用可能下载权重；通用人物分割不保证只选择舞者或跨帧一致性。需要单人精确结果时使用校验后的外部 mask。核心 requirements 不加入分割依赖，安装示例保留现有公共约束。
+- **训练接口与兼容：** 未改变原 DuoGS/DualRep Python 训练源码、YAML、loss、梯度、checkpoint、归档或恢复签名。此工具只准备图片，不运行 COLMAP、去畸变、标定或点云生成。DualRep 的 fps 应取清单值，训练范围应取输出帧号；RGB/白底使用不同输出目录。根 data/output 的既有 Git 忽略规则保持。
+- **实际验证：** Windows Python 3.12.15 下，新增 [tests/test_extract_video_frames.py](../../tests/test_extract_video_frames.py) 的 13 项检查通过，使用临时双机位 MP4 验证 `[start,end)` 内容、布局、RGB/白底合成、源文件 hash 不变、编号保留、默认参数、独立工作目录 CLI、FPS/名称冲突、防覆盖和失败清理。额外通过临时 FFmpeg 7.1 可执行文件验证实际提取结果与 OpenCV 一致。rembg 接口为 mock，不代表模型推理已验证；真实外部 mask 合成已验证。uv 对 Windows/Python 3.12 的可选 `rembg[cpu]` 与公共约束解析成功，选择 rembg 2.0.69 / NumPy 1.26.4。未安装分割包、下载分割模型、提取实际视频、运行训练或重跑既有 40 项算法检查。
+- **来源与恢复：** [附件](changes/V1-C009/README.md) 保存文档修改前快照、新工具及测试的真实补丁、源码 hash 和检查摘要；编号不是 Git commit。删除工具、对应测试、README/本指南入口即可取消这项预处理能力，不需要改变训练模块；后续已有改动时按功能合并，恢复另记 C 编号。
+- **说明同步：** 增加 [完整抽帧说明](video_extraction.md)，更新 README、当前索引和第 1/8/9.1 节。
 
 ### 文档与维护约定变更
 
@@ -407,6 +448,10 @@ V1-C006 已按这些原则手动整理入口、配置、初始化、训练、映
 
 ## 1. 从项目根目录启动
 
+自定义多视角视频可先用共享 [抽帧工具](../../utils/extract_video_frames.py) 生成数字时间目录，参数、mask 和帧映射见 [抽帧说明](video_extraction.md)。抽帧本身不准备相机或初始点云，不能直接替代完整训练数据准备；同步、去畸变、主点居中、标定与 PLY 仍需完成。清单中的 FPS 和输出帧范围应同步到本节训练配置。
+
+安装环境可选择根 [README 的 uv 方案](../../README.md#setup-with-uv-alternative)：在项目根目录创建新的 `.venv`，通过 `uv pip install --python .venv --torch-backend cu128 -r requirements-uv.txt` 安装 Python 3.10 / PyTorch 2.7.0 / CUDA 12.8 依赖，再使用系统 CUDA 12.8 Toolkit 构建本仓库的三个 CUDA 扩展。已有旧环境时请改用新目录并统一替换全部命令。原 Conda 方案继续保留。下面命令中的 `python` 必须指向所选训练环境；未激活 uv 环境时，Windows 使用 `.\.venv\Scripts\python.exe`，Linux 使用 `.venv/bin/python`。
+
 激活你原本能够运行 DuoGS 的 CUDA 环境，在 `E:/3dgs-exp/DuoGS` 执行模块入口。不要进入 `DualRep/` 后直接运行 `python train.py`，否则包导入和原项目相对路径可能不正确。
 
 ```powershell
@@ -677,6 +722,12 @@ A 的配置、loss、optimizer 参数组、KNN 与 owner/ref 状态均在 `skins
 
 同日 V1-C006 手动整理 20 个模块的排版后，现有 **40 项合成检查和语法检查全部通过**；全部 46 个 Python 文件的 AST、可执行 token 序列，以及 14 个阶段一签名输入与修改前一致。YAML 配置保持原样，未运行训练、参数优化或自动格式化工具；源码快照、补丁及结果见 `changes/V1-C006/`。
 
+2026-10-29 的 V1-C007 只增加依赖配置与安装文档，实际验证为 uv 0.13.5 对 Python 3.10 的 Windows/Linux CUDA 11.8 依赖解析、环境目录参数的离线 dry-run，以及文件/链接/源码完整性检查。未实际创建 `.venv`、安装包或编译 CUDA 扩展，也未重新执行训练或合成算法检查；原有 40 项结果仍归属于前述代码批次。
+
+2026-10-29 的 V1-C008 完成 Python 3.10 / Windows 与 Linux 的 cu128 依赖解析，确认三件套及 NumPy/OpenCV/构建工具约束。源文件、文档与补丁检查见 `changes/V1-C008/`；未安装包、编译扩展、运行 GPU 导入或训练，原 40 项结果不代表新环境已经执行这些检查。
+
+2026-10-30 的 V1-C009 单独执行了 13 项视频工具检查，全部通过，包括临时 MP4 的 OpenCV 解码与便携 FFmpeg 7.1 的真实帧内容比较。原训练源码保持不变，未重跑既有 40 项算法检查。自动分割仅检查 mock session 接口，实际模型推理和数据质量未验证；用户实际视频未执行抽帧。
+
 ```powershell
 python -m DualRep.checks
 python -m compileall -q DualRep
@@ -699,6 +750,12 @@ V1-C004 在下述实现基础上仅整理函数语义分组和中文注释，修
 V1-C005 进一步将这些中文代码注释统一为英文，并记录用户指定的原版 3DGS 风格参考；语义分组、训练算法、恢复签名和模块接口保持不变。后续整体格式的建议见第 0.11 节。
 
 V1-C006 采用第 0.11 节的参考原则，手动整理 20 个模块的参数、构造状态、公式和返回值；不设强制行长、不添加格式工具。三个阶段一签名文件与原 DuoGS 源码保持原样，其他文件的运行语法和 token 亦保持一致。
+
+V1-C007 在根 README 和新 requirements 文件增加 uv 安装路线，并忽略本地 `.venv/`；原 Conda 依赖清单及 Python/CUDA 训练源码保持不变。环境变更的解析验证与实际 GPU 构建边界见顶部记录。
+
+V1-C008 将 uv 默认依赖统一到 PyTorch 2.7.0 / CUDA 12.8，并将 NumPy/OpenCV 约束统一放入公共 requirements。Python/YAML、loss、梯度与状态逻辑保持不变；这里只验证依赖解析与文件/文档完整性，CUDA 扩展需要在目标机器重新构建。
+
+V1-C009 在根 utils 增加独立的多视角抽帧与 mask 工具，以及对应测试、README 和使用指南。它不被训练入口自动调用，也不改动任何原训练模块；取消此工具时不会改变 joints/skins 的训练和恢复路径。
 
 新增模块集中在 `DualRep/`。第一阶段通过 `joints/stage1.py` 包装器执行 `joints/baseline_train.py` 中复制的 joints 循环；第二阶段新增局部驱动的时域 skins。checkpoint hook、恢复游标和调度只修改本地副本，原根目录 `train.py` 已恢复。`render.py`、`scene/`、`utils/`、`gaussian_renderer/` 和 `DynamicGaussianViewer/` 源码也保持原样。
 

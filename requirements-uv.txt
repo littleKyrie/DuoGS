@@ -1,0 +1,20 @@
+# Python 3.12, Windows/Linux x86-64, PyTorch 2.7.0, and CUDA 12.8.
+# This CUDA build supports NVIDIA Blackwell GPUs, including the RTX 50 series.
+# Install from the repository root with:
+# uv pip install --python .venv --torch-backend cu128 -r requirements-uv.txt
+# Build the local CUDA extensions separately after this file (see README.md).
+
+# Reuse the shared DuoGS and DualRep runtime dependencies.
+-r requirements.txt
+
+# Pin the CUDA build explicitly instead of selecting a backend from the driver.
+torch==2.7.0+cu128
+torchvision==0.22.0+cu128
+torchaudio==2.7.0+cu128
+
+# Install build requirements before compiling the torch-dependent extensions.
+# Retain the existing build-tool pins; validate native builds on the target GPU.
+setuptools==69.5.1
+wheel==0.45.1
+packaging==24.2
+ninja>=1.11,<2

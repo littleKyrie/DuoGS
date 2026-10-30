@@ -1,3 +1,16 @@
 __pycache__/*
 *.pyc
 *.pyo
+
+# Local uv environment
+.venv/
+
+# Prepared datasets and trained model outputs
+/data/
+/output/
+
+# Plans
+plans/DualRep/changes
+
+# Test files
+tests
