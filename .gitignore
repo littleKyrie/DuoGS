@@ -8,6 +8,7 @@ __pycache__/*
 # Prepared datasets and trained model outputs
 /data/
 /output/
+/checkpoints/
 
 # Plans
 plans/DualRep/changes

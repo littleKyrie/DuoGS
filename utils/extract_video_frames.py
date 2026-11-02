@@ -1,9 +1,11 @@
 """Extract synchronized multi-view videos into frame-directory RGB datasets."""
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
 import importlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -43,15 +45,22 @@ def parser():
     result.add_argument("--end", type=int, required=True, help="Last source frame boundary, exclusive")
     result.add_argument("--mask", type=boolean, nargs="?", const=True, default=False,
                         help="Composite a foreground mask over white (default: false)")
+    result.add_argument("--mask-method", "--mask_method", choices=("rembg", "rvm"), default="rembg",
+                        help="Automatic mask algorithm, used only with --mask true (default: rembg)")
     result.add_argument("--backend", choices=("auto", "ffmpeg", "opencv"), default="auto")
     result.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable name or full path")
     result.add_argument("--extensions", nargs="+", default=[".mp4"], help="Video suffixes, e.g. .mp4 .mov .avi")
     result.add_argument("--keep-frame-ids", action="store_true", help="Keep source frame numbers instead of starting at zero")
     result.add_argument("--mask-dir", type=Path,
                         help="Existing grayscale masks: <directory>/<SOURCE_FRAME>/<CAMERA>.png; white is foreground")
-    result.add_argument("--mask-model", default="u2net_human_seg",
-                        choices=("u2net_human_seg", "u2net", "u2netp", "isnet-general-use", "birefnet-general"),
-                        help="Optional local rembg model, used without --mask-dir")
+    result.add_argument("--mask-model", type=Path,
+                        help="Local model file for the selected method; default searches checkpoints and library caches")
+    result.add_argument("--mask-device", "--rvm-device", type=mask_device, default="auto",
+                        help="auto (GPU first), cpu, cuda, or cuda:N; unavailable GPU falls back to CPU")
+    result.add_argument("--rvm-downsample-ratio", type=float,
+                        help="RVM internal resize ratio in (0,1]; default limits the coarse-stage long edge to 512")
+    result.add_argument("--rvm-warmup", type=int, default=0,
+                        help="Process up to this many preceding source frames without saving them (default: 0)")
     return result
 
 
@@ -135,7 +144,172 @@ def decode_ffmpeg(video, start, end, destination, executable):
         raise RuntimeError(f"FFmpeg failed for {video.path.name}:\n{process.stderr.strip()}")
 
 
-def create_masker(enabled, directory, model):
+MODEL_FILES = {
+    "rembg": ("u2net_human_seg.onnx", "u2net.onnx", "u2netp.onnx", "isnet-general-use.onnx", "birefnet-general.onnx"),
+    "rvm": ("rvm_mobilenetv3_fp32.torchscript", "rvm_resnet50_fp32.torchscript")
+}
+
+
+def model_search_roots(method):
+    # Search only model-specific caches, never the entire user profile or drive.
+    home = Path.home()
+    torch_home = Path(os.environ.get("TORCH_HOME", str(Path(os.environ.get("XDG_CACHE_HOME", str(home / ".cache"))) / "torch")))
+    roots = [PROJECT_ROOT / "checkpoints" / method, PROJECT_ROOT / "checkpoints"]
+    if method == "rembg":
+        roots.append(Path(os.environ.get("U2NET_HOME", str(Path(os.environ.get("XDG_DATA_HOME", str(home))) / ".u2net"))))
+    roots.append(torch_home / "hub" / "checkpoints")
+    return list(dict.fromkeys(root.expanduser().resolve() for root in roots))
+
+
+def resolve_mask_model(method, supplied=None):
+    if method not in MODEL_FILES:
+        raise ValueError("Unsupported mask method: " + method)
+    if supplied is not None:
+        path = Path(supplied).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError("--mask-model must point to an existing model file: " + str(path))
+        if method == "rembg" and path.name not in MODEL_FILES[method]:
+            raise ValueError("Keep the supported rembg filename to select its preprocessing: " + ", ".join(MODEL_FILES[method]))
+        if method == "rvm" and path.suffix.lower() != ".torchscript":
+            raise ValueError("RVM --mask-model requires an FP32 .torchscript file, not a .pth state dictionary")
+        return path
+
+    roots = model_search_roots(method)
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for name in MODEL_FILES[method]:
+            matches = sorted(path.resolve() for path in root.rglob(name) if path.is_file())
+            matches = list(dict.fromkeys(matches))
+            if len(matches) > 1:
+                raise ValueError("Multiple matching models; select one with --mask-model: " + ", ".join(map(str, matches)))
+            if matches:
+                return matches[0]
+    raise FileNotFoundError("No local " + method + " model found. Supply --mask-model FILE. Searched: " +
+                            ", ".join(map(str, roots)) + "; accepted names: " + ", ".join(MODEL_FILES[method]))
+
+
+def mask_device(value):
+    if value in ("auto", "cpu", "cuda") or (value.startswith("cuda:") and value[5:].isascii() and value[5:].isdecimal()):
+        return value
+    raise argparse.ArgumentTypeError("Use auto, cpu, cuda, or cuda:N for mask inference")
+
+
+class MaskDevicePolicy:
+    """Shared GPU-first selection and explicit CPU recovery for mask backends."""
+
+    def __init__(self, requested="auto"):
+        mask_device(requested)
+        self.torch = importlib.import_module("torch")
+        self.metadata = {"requested_device": requested, "device": "cpu", "fallback_reason": None}
+        self.device = self.torch.device("cpu")
+        if requested != "cpu":
+            if self.torch.cuda.is_available():
+                selected = self.torch.device("cuda" if requested == "auto" else requested)
+                index = selected.index if selected.index is not None else self.torch.cuda.current_device()
+                if index >= self.torch.cuda.device_count():
+                    raise ValueError("Mask CUDA device index is outside the available devices")
+                self.device = self.torch.device("cuda", index)
+                self.metadata["device"] = str(self.device)
+            else:
+                self.use_cpu("CUDA is unavailable")
+        print(f"Mask device: {self.device} (requested: {requested})", flush=True)
+
+    def use_cpu(self, reason):
+        self.device = self.torch.device("cpu")
+        self.metadata.update(device="cpu", fallback_reason=str(reason))
+        print("Mask GPU unavailable; using CPU: " + str(reason), file=sys.stderr, flush=True)
+
+    def run(self, operation):
+        # Retry only device/backend failures; malformed models or outputs still fail.
+        try:
+            return operation()
+        except Exception as error:
+            message = str(error).lower()
+            device_failure = any(word in message for word in (
+                "cuda", "cudnn", "cublas", "execution provider", "executionprovider", "cpu ep",
+                "out of memory", "memory allocation", "gpu driver", "device-side"
+            ))
+            if self.device.type != "cuda" or not device_failure:
+                raise
+            self.use_cpu(error)
+            return operation()
+
+
+class RvmMasker:
+    """Reuse one local TorchScript model and four recurrent states per camera."""
+
+    def __init__(self, checkpoint, device="auto", downsample_ratio=None):
+        if checkpoint is None or not Path(checkpoint).is_file():
+            raise ValueError("RVM requires --mask-model pointing to a local FP32 .torchscript model")
+        if downsample_ratio is not None and (not math.isfinite(downsample_ratio) or not 0 < downsample_ratio <= 1):
+            raise ValueError("--rvm-downsample-ratio must be in (0,1]")
+
+        # Torch is imported only for active RVM inference; no model code is downloaded.
+        self.policy = MaskDevicePolicy(device)
+        self.torch = self.policy.torch
+        torch = self.torch
+        self.checkpoint = Path(checkpoint).resolve()
+        try:
+            self.model = self.policy.run(lambda: torch.jit.load(str(self.checkpoint), map_location=self.device).eval()
+                                         .to(device=self.device, dtype=torch.float32))
+        except RuntimeError as error:
+            raise RuntimeError("Cannot load RVM model; provide an FP32 TorchScript file, not a .pth state dictionary") from error
+        self.model_device = self.device
+        self.ratio = downsample_ratio
+        self.camera = None
+        self.last_frame = None
+        self.states = [None] * 4
+
+    @property
+    def device(self):
+        return self.policy.device
+
+    def __call__(self, image, source_frame, camera):
+        import numpy as np
+        from PIL import Image
+
+        # Independent cameras cannot share temporal memory.
+        if camera != self.camera:
+            self.camera = camera
+            self.last_frame = None
+            self.states = [None] * 4
+        if self.last_frame is not None and source_frame != self.last_frame + 1:
+            raise ValueError("RVM requires consecutive source frames within each camera")
+        torch = self.torch
+        pixels = np.array(image.convert("RGB"), copy=True)
+        ratio = self.ratio if self.ratio is not None else min(1.0, 512.0 / max(image.size))
+
+        def infer():
+            # Preserve the preceding frame's states when recovering the current frame on CPU.
+            with torch.inference_mode():
+                if self.model_device != self.device:
+                    self.model = self.model.to(device=self.device)
+                    self.states = [state.to(self.device) if state is not None else None for state in self.states]
+                    self.model_device = self.device
+                src = torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0)
+                src = src.to(device=self.device, dtype=torch.float32).div_(255)
+                return self.model(src, *self.states, downsample_ratio=ratio)
+
+        with torch.inference_mode():
+            result = self.policy.run(infer)
+            if not isinstance(result, (list, tuple)) or len(result) != 6:
+                raise RuntimeError("Expected RVM output: foreground, alpha, and four recurrent states")
+            alpha = result[1]
+            if not isinstance(alpha, torch.Tensor) or tuple(alpha.shape) != (1, 1, image.height, image.width):
+                raise RuntimeError("RVM alpha dimensions differ from the input image")
+            if not torch.isfinite(alpha).all():
+                raise RuntimeError("RVM returned a nonfinite alpha matte")
+            if any(not isinstance(state, torch.Tensor) for state in result[2:]):
+                raise RuntimeError("RVM returned invalid recurrent states")
+            self.states = [state.detach() for state in result[2:]]
+            values = alpha[0, 0].clamp(0, 1).mul(255).round().to(torch.uint8).cpu().numpy()
+        self.last_frame = source_frame
+        return Image.fromarray(values)
+
+
+def create_masker(enabled, directory, model=None, method="rembg",
+                  mask_device="auto", rvm_downsample_ratio=None):
     if not enabled:
         if directory is not None:
             raise ValueError("--mask-dir requires --mask true")
@@ -144,6 +318,8 @@ def create_masker(enabled, directory, model):
     from PIL import Image
 
     if directory is not None:
+        if method == "rvm":
+            raise ValueError("--mask-dir cannot be combined with --mask-method rvm")
         directory = directory.resolve()
         if not directory.is_dir():
             raise ValueError("Mask directory does not exist: " + str(directory))
@@ -158,24 +334,86 @@ def create_masker(enabled, directory, model):
 
         return existing_mask, {"enabled": True, "provider": "existing_masks", "directory": str(directory)}
 
-    # Optional CPU inference stays separate from torch/CUDA training dependencies.
+    model_path = resolve_mask_model(method, model)
+    print(f"Mask model ({method}): {model_path}", flush=True)
+    digest = hashlib.sha256()
+    with model_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    if method == "rvm":
+        masker = RvmMasker(model_path, mask_device, rvm_downsample_ratio)
+        metadata = masker.policy.metadata
+        metadata.update({
+            "enabled": True, "provider": "rvm", "checkpoint": str(masker.checkpoint),
+            "checkpoint_sha256": digest.hexdigest(),
+            "downsample_ratio": rvm_downsample_ratio, "automatic_coarse_max_edge": 512,
+            "composite": "original_rgb_with_predicted_alpha", "state_reset": "per_camera"
+        })
+        return masker, metadata
+
+    # Importing torch first loads its compatible CUDA/cuDNN libraries on Windows.
+    policy = MaskDevicePolicy(mask_device)
     try:
+        ort = importlib.import_module("onnxruntime")
         rembg = importlib.import_module("rembg")
+        sessions = importlib.import_module("rembg.sessions")
     except ImportError as error:
         raise RuntimeError(
-            'Automatic masking requires rembg: uv pip install --python .venv -c requirements.txt "rembg[cpu]"; '
+            'Automatic masking requires rembg and ONNX Runtime (rembg[gpu] or rembg[cpu]); '
             "or provide --mask-dir. No mask dependency is needed for --mask false."
         ) from error
-    print(f"Loading optional rembg model {model}; first use may download model weights.", flush=True)
-    session = rembg.new_session(model, providers=["CPUExecutionProvider"])
+    model = model_path.stem
+    session_type = next((kind for kind in sessions.sessions_class if kind.name() == model), None)
+    if session_type is None:
+        raise ValueError("No rembg session class found for model: " + model)
+
+    # Preserve each architecture's preprocessing while loading the exact local file.
+    class LocalSession(session_type):
+        @classmethod
+        def download_models(cls, *args, **kwargs):
+            return str(model_path)
+
+    metadata = policy.metadata
+
+    def build_session():
+        options = ort.SessionOptions()
+        if policy.device.type == "cuda":
+            if "CUDAExecutionProvider" not in ort.get_available_providers():
+                raise RuntimeError("CUDAExecutionProvider is unavailable in ONNX Runtime")
+            options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
+            providers = [("CUDAExecutionProvider", {"device_id": policy.device.index})]
+        else:
+            providers = ["CPUExecutionProvider"]
+        print(f"Loading rembg model {model_path} on {policy.device}.", flush=True)
+        result = LocalSession(model, options, providers=providers)
+        result.inner_session.disable_fallback()
+        active = result.inner_session.get_providers()
+        expected = "CUDAExecutionProvider" if policy.device.type == "cuda" else "CPUExecutionProvider"
+        if not active or active[0] != expected:
+            raise RuntimeError("Requested execution provider was not activated: " + expected)
+        metadata["execution_providers"] = active
+        return result
+
+    session = policy.run(build_session)
+    session_device = policy.device
 
     def automatic_mask(image, source_frame, camera):
-        mask = rembg.remove(image, session=session, only_mask=True)
+        def infer():
+            nonlocal session, session_device
+            if session_device != policy.device:
+                session = build_session()
+                session_device = policy.device
+            return rembg.remove(image, session=session, only_mask=True)
+
+        mask = policy.run(infer)
         if not isinstance(mask, Image.Image) or mask.size != image.size:
             raise RuntimeError("The mask provider returned an invalid image")
         return mask.convert("L")
 
-    return automatic_mask, {"enabled": True, "provider": "rembg", "model": model, "device": "cpu"}
+    metadata.update(enabled=True, provider="rembg", model=model, checkpoint=str(model_path),
+                    checkpoint_sha256=digest.hexdigest(), cpu_fallback=True)
+    return automatic_mask, metadata
 
 
 def extract(args):
@@ -207,7 +445,16 @@ def extract(args):
         backend = "ffmpeg" if executable else "opencv"
     if backend == "ffmpeg" and executable is None:
         raise FileNotFoundError("FFmpeg was not found; set --ffmpeg or use --backend opencv")
-    masker, mask_metadata = create_masker(args.mask, args.mask_dir, args.mask_model)
+    rvm_active = args.mask and args.mask_method == "rvm" and args.mask_dir is None
+    if rvm_active and args.rvm_warmup < 0:
+        raise ValueError("--rvm-warmup must be nonnegative")
+    masker, mask_metadata = create_masker(
+        args.mask, args.mask_dir, args.mask_model, args.mask_method,
+        args.mask_device, args.rvm_downsample_ratio
+    )
+    decode_start = max(0, args.start - args.rvm_warmup) if rvm_active else args.start
+    if rvm_active:
+        mask_metadata["warmup_frames"] = args.start - decode_start
 
     # Stage all cameras before publishing a complete multi-view frame set.
     output.mkdir(parents=True, exist_ok=True)
@@ -216,30 +463,32 @@ def extract(args):
         for frame in output_ids:
             (staging / str(frame)).mkdir()
         for index, video in enumerate(videos):
-            print(f"[{index + 1}/{len(videos)}] {video.path.name}: [{args.start}, {args.end}) via {backend}", flush=True)
+            print(f"[{index + 1}/{len(videos)}] {video.path.name}: [{decode_start}, {args.end}) via {backend}", flush=True)
             decoded = staging / "_camera"
             decoded.mkdir()
             if backend == "ffmpeg":
-                decode_ffmpeg(video, args.start, args.end, decoded, executable)
+                decode_ffmpeg(video, decode_start, args.end, decoded, executable)
             else:
-                decode_opencv(video, args.start, args.end, decoded)
+                decode_opencv(video, decode_start, args.end, decoded)
             files = sorted(decoded.glob("*.png"))
-            if len(files) != len(frames):
-                raise RuntimeError(f"{video.path.name}: expected {len(frames)} decoded frames, received {len(files)}")
+            if len(files) != args.end - decode_start:
+                raise RuntimeError(f"{video.path.name}: expected {args.end - decode_start} decoded frames, received {len(files)}")
 
-            for ordinal, (source_frame, output_frame) in enumerate(zip(frames, output_ids)):
+            for ordinal, source_frame in enumerate(range(decode_start, args.end)):
                 path = decoded / f"{ordinal:09d}.png"
-                target = staging / str(output_frame) / f"{video.path.stem}.png"
+                output_frame = source_frame if args.keep_frame_ids else source_frame - args.start
+                target = staging / str(output_frame) / f"{video.path.stem}.png" if source_frame >= args.start else None
                 with Image.open(path) as image:
                     if image.size != (video.width, video.height):
                         raise ValueError("Decoded dimensions differ from metadata; check video rotation/size: " + video.path.name)
                     if masker is not None:
                         rgb = image.convert("RGB")
                         alpha = masker(rgb, source_frame, video.path.stem)
-                        Image.composite(rgb, Image.new("RGB", rgb.size, "white"), alpha).save(target, compress_level=3)
+                        if target is not None:
+                            Image.composite(rgb, Image.new("RGB", rgb.size, "white"), alpha).save(target, compress_level=3)
                     elif image.mode != "RGB":
                         image.convert("RGB").save(target, compress_level=3)
-                if not target.exists():
+                if target is not None and not target.exists():
                     path.replace(target)
                 else:
                     path.unlink()

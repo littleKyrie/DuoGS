@@ -149,7 +149,29 @@ This produces `0/001.png`, `0/002.png`, ..., `99/130.png`, plus `frame_manifest.
 
 FFmpeg is preferred when available; otherwise `--backend auto` uses the existing OpenCV dependency. Use `--backend ffmpeg --ffmpeg "C:/path/to/ffmpeg.exe"` to select FFmpeg explicitly. Extraction runs sequentially by camera and refuses existing frame directories instead of overwriting them.
 
-`--mask true` composites foreground over white using an optional local rembg CPU model, or `--mask-dir` can supply existing masks. Automatic segmentation requires an additional dependency and first-use model weights; it is not needed for normal RGB extraction. See [complete extraction and mask instructions](plans/DualRep/video_extraction.md).
+With `--mask true`, select `--mask-method rembg` (the default) or `--mask-method rvm`. Both use `--mask-device auto` by default: prefer GPU and fall back to CPU when CUDA or the inference backend is unavailable. Use `--mask-device cpu` to force CPU, or `--mask-device cuda:1` to select another GPU (with the same CPU recovery). Device failures during inference retry the current frame once on CPU; invalid inputs/models remain errors. The console and `frame_manifest.json` report the actual device and fallback reason. The legacy `--rvm-device` name remains an alias.
+
+Both methods accept a local file through `--mask-model`: rembg uses ONNX; RVM uses FP32 TorchScript with the existing PyTorch installation. If omitted, the script recursively searches `<repository>/checkpoints/<method>/`, then `<repository>/checkpoints/`, then the method's standard caches (rembg's `U2NET_HOME` or `~/.u2net`, followed by Torch Hub checkpoints). It loads existing files without downloading or copying them. Keep supported standard filenames for automatic discovery; explicit rembg files also need their standard name to select architecture-specific preprocessing. Missing or ambiguous models produce an actionable error. See [complete search rules and filenames](plans/DualRep/video_extraction.md).
+
+RVM resets recurrent state per camera and preserves the preceding frame's state when recovering on CPU; `--rvm-warmup 10` processes preceding frames without saving them. Both methods composite original RGB over white using predicted alpha. Existing masks remain supported through `--mask-dir`; unmasked extraction and existing-mask compositing do not load a neural model or search for weights. The former `--rvm-checkpoint` option has been removed.
+
+For rembg on the CUDA 12.8 environment, replace the CPU ONNX Runtime package before installing GPU support directly:
+
+```powershell
+uv pip uninstall --python .venv onnxruntime
+uv pip install --python .venv -c requirements.txt "rembg[gpu]==2.0.69" "onnxruntime-gpu>=1.21,<1.27"
+```
+
+This selects the CUDA 12.x ONNX Runtime wheel family (`>=1.21,<1.27`); newer default PyPI GPU builds use CUDA 13. See the [official compatibility table](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html#requirements).
+
+The GPU package also provides CPU inference and fallback; do not install both ONNX Runtime distributions. For an installation that only needs CPU rembg, use:
+
+```powershell
+uv pip uninstall --python .venv onnxruntime-gpu
+uv pip install --python .venv -c requirements.txt "rembg[cpu]==2.0.69"
+```
+
+With CPU ONNX Runtime, `auto` reports the unavailable CUDA backend and selects CPU. RVM does not need rembg. No separate mask requirements files are used. New segmentation backends follow the shared device and model resolution policy in [utils/AGENTS.md](utils/AGENTS.md).
 
 This script prepares images only. Undistortion, centered camera calibration, and an initial point cloud must still be prepared before DuoGS/DualRep training. The source videos are read-only; root `data/` and `output/` are excluded from Git.
 

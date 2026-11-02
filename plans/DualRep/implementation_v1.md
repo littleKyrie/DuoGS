@@ -1,6 +1,6 @@
 # DualRep v1 实现、运行与逻辑检查
 
-更新时间：2026-10-30。依据 `plan_train_v1.md` 实现 A：稳定 owner、逐帧局部邻居、有界细节修正。按最新约定，原 DuoGS 训练源码保持不变；joints 训练循环复制到 `DualRep/joints/baseline_train.py`，checkpoint、恢复和阶段调度的改动全部位于 DualRep 内。此前添加到根目录 `train.py` 的 hook 已移除，该文件已恢复为原始版本。根 README 与新增 uv 依赖清单提供环境安装入口；共享视频抽帧工具位于 `utils/extract_video_frames.py`。
+更新时间：2026-11-02。依据 `plan_train_v1.md` 实现 A：稳定 owner、逐帧局部邻居、有界细节修正。按最新约定，原 DuoGS 训练源码保持不变；joints 训练循环复制到 `DualRep/joints/baseline_train.py`，checkpoint、恢复和阶段调度的改动全部位于 DualRep 内。此前添加到根目录 `train.py` 的 hook 已移除，该文件已恢复为原始版本。根 README 与新增 uv 依赖清单提供环境安装入口；共享视频抽帧工具位于 `utils/extract_video_frames.py`，支持 rembg 与 RVM 可选 mask。
 
 ## 改动记录与功能恢复索引
 
@@ -9,7 +9,7 @@
 ### 编号、当前状态与历史依据
 
 - `V1-Cxxx` 标识一次代码、配置或测试变更（包括修复、重构及代码注释修改），`V1-Dxxx` 标识一次独立文档或维护约定变更。它们与 A/A0/B/C 实验方案、checkpoint 的 `version=1` 分开使用。
-- 当前变更记录更新至 **V1-C009**：新增 DuoGS/DualRep 共用的视频区间抽帧与可选 mask 工具；原有训练源码仍保持 V1-C006 状态，uv 依赖沿用 C008 后的用户当前配置。风格沿用英文注释与手动排版，不设强制行长、不引入自动格式化工具；算法和训练组织仍累积 V1-C001/C002/C003 的实现。独立文档记录更新至 **V1-D006**。下一次代码或依赖配置变更使用 `V1-C010`，下一次独立文档变更使用 `V1-D007`。同一次代码修改所需的文档同步直接记录在该 C 条目下。
+- 当前变更记录更新至 **V1-C013**：统一 `--mask-model` 文件路径与项目 checkpoints/库缓存检索，移除 `--rvm-checkpoint`；用户已删除两份 mask 依赖文件，改为文档中的直接安装命令。设备沿用 C012 的 GPU 优先及 CPU 选择/回退策略，默认 `--mask-device auto`。原有训练源码仍保持 V1-C006 状态，核心 uv 依赖不变。风格沿用英文注释与手动排版，不设强制行长、不引入自动格式化工具；算法和训练组织仍累积 V1-C001/C002/C003 的实现。独立文档记录更新至 **V1-D006**。下一次代码或依赖配置变更使用 `V1-C014`，下一次独立文档变更使用 `V1-D007`。同一次代码修改所需的文档同步直接记录在该 C 条目下。
 - 下列历史条目于 **2026-10-28 补录**，依据已保留的会话需求、当前源码、第 8/9 节验证记录及 `baseline_provenance.json`，按能够确认的功能批次归并。过去没有逐次保存的编辑顺序、精确时间和中间 diff 不作推断；日期未单独记录的条目明确标为“历史补录”。
 - 记录建立时，Git HEAD 为 `8962272`；`DualRep/` 与本 implementation 文档尚未作为独立改动提交。因此，下面的逻辑编号**不是可直接 checkout 的 Git revision**，也不代表已经保存了各批次的完整历史源码。原 DuoGS 来源 revision/blob/hash 可查 [baseline_provenance.json](../../DualRep/joints/baseline_provenance.json)，该文件用于原训练副本溯源，不能替代整个 DualRep 的版本历史。
 
@@ -24,6 +24,10 @@
 | [V1-C007](#v1-c007) | 增加 uv 依赖文件、根 README 安装步骤及虚拟环境忽略规则。 | uv 入口保留；默认依赖组合由 C008 更新，旧解析证据保留。 |
 | [V1-C008](#v1-c008) | 核对用户填写的 cu128 三件套，同步公共依赖、uv 注释和 README。 | 当前默认依赖；Windows/Linux Python 3.10 解析通过，未实际安装或编译。 |
 | [V1-C009](#v1-c009) | 新增共享抽帧脚本：原始视频区间、逐时间多机位 PNG、可选白底 mask、清单与防覆盖。 | 13 项合成视频检查通过；不改变训练逻辑，不处理实际视频。 |
+| [V1-C010](#v1-c010) | 增加 RVM/rembg 方法选择、RVM 时序状态及可选预热，保留原抽帧接口。 | 24 项工具检查及官方 TorchScript CPU 合成输入检查通过；实际分割质量由用户验证。 |
+| [V1-C011](#v1-c011) | 两种神经网络 mask 强制 CUDA、统一设备参数、禁用 rembg CPU 回退。 | 历史策略由 C012 替代；30 项检查及官方模型 GPU 检查证据保留。 |
+| [V1-C012](#v1-c012) | 统一 GPU 优先、显式 CPU 和设备失败后 CPU 重试，补充未来算法约定。 | 当前策略；33 项检查及两种官方模型 GPU/CPU 合成推理通过。 |
+| [V1-C013](#v1-c013) | 统一模型文件参数与本地 checkpoints/库缓存检索，停用独立 mask 依赖文件。 | 40 项检查通过；两种官方模型 GPU/CPU 合成推理通过。 |
 | [V1-D001](#v1-d001) | 补充模块职责、调用链及实现 report。 | 已融入第 9 节。 |
 | [V1-D002](#v1-d002) | 增加 A0/A/B/C 编号与实现状态说明。 | 已保留在方案编号说明中。 |
 | [V1-D003](#v1-d003) | 补充配置注释、参数计算及与 ftgspp 的来源关系。 | 已保留在第 2 节。 |
@@ -137,6 +141,56 @@
 - **实际验证：** Windows Python 3.12.15 下，新增 [tests/test_extract_video_frames.py](../../tests/test_extract_video_frames.py) 的 13 项检查通过，使用临时双机位 MP4 验证 `[start,end)` 内容、布局、RGB/白底合成、源文件 hash 不变、编号保留、默认参数、独立工作目录 CLI、FPS/名称冲突、防覆盖和失败清理。额外通过临时 FFmpeg 7.1 可执行文件验证实际提取结果与 OpenCV 一致。rembg 接口为 mock，不代表模型推理已验证；真实外部 mask 合成已验证。uv 对 Windows/Python 3.12 的可选 `rembg[cpu]` 与公共约束解析成功，选择 rembg 2.0.69 / NumPy 1.26.4。未安装分割包、下载分割模型、提取实际视频、运行训练或重跑既有 40 项算法检查。
 - **来源与恢复：** [附件](changes/V1-C009/README.md) 保存文档修改前快照、新工具及测试的真实补丁、源码 hash 和检查摘要；编号不是 Git commit。删除工具、对应测试、README/本指南入口即可取消这项预处理能力，不需要改变训练模块；后续已有改动时按功能合并，恢复另记 C 编号。
 - **说明同步：** 增加 [完整抽帧说明](video_extraction.md)，更新 README、当前索引和第 1/8/9.1 节。
+
+<a id="v1-c010"></a>
+
+#### V1-C010：增加 RVM 时序 mask 后端（2026-11-02）
+
+- **需求与意图：** 用户希望在启用 mask 后，通过输入参数选择 rembg 或 RVM；此处只扩展共享预处理工具，不修改 DuoGS/DualRep 的训练算法。
+- **CLI 与兼容：** [抽帧脚本](../../utils/extract_video_frames.py) 新增 `--mask-method`，兼容别名 `--mask_method`，可选 rembg/rvm，默认 rembg，旧命令继续有效。RVM 使用 `--rvm-checkpoint` 的本地 FP32 TorchScript 文件、默认 cpu 的 `--rvm-device`、可选内部缩放比例和默认 0 的 `--rvm-warmup`。mask=false 时不加载任何分割方法，也不要求 RVM 权重；已有 mask 方式继续保留，但与显式选择 RVM 互斥。
+- **RVM 设计：** `RvmMasker` 使用现有 torch 加载本地模型，不复制上游网络源码；模型只加载一次，按同一机位连续帧传递四个循环状态，换机位时重置。使用 inference_mode、float32、单帧和当前机位状态；可指定 CUDA，默认 CPU。默认内部粗尺度长边不超过 512，原始输出尺寸不变。使用预测 alpha 与原 RGB 合成白底，不使用预测 foreground 替换颜色。
+- **预热与输出：** warmup>0 时每个视频从 `max(0,start-warmup)` 处理，预热帧只更新状态，不发布图片；保存帧仍严格为 `[start,end)`，重编号/保留原 ID、FPS 和清单的既有语义不变。清单新增 RVM 模型路径/SHA-256、设备、缩放、实际预热和状态重置策略。外部 mask 与 rembg 不预热；错误不会降级为未分割结果。
+- **训练与依赖边界：** 原 DuoGS/DualRep 训练 Python、YAML、loss/梯度、checkpoint、归档及恢复签名保持不变；两份核心 requirements 未改动。FP32 TorchScript 模型由用户显式下载并指定，脚本不自动下载权重。RVM 与 rembg 都不保证只选舞者或跨机位一致性，数据质量仍需人工检查。
+- **实际验证：** 原工具 13 项回归与新增 [RVM 集成检查](../../tests/test_rvm_masking.py) 11 项，共 24 项通过；使用实际合成 MP4 验证 OpenCV/FFmpeg 预热一致性，使用小型 TorchScript 替身验证四状态传递、机位隔离、连续性、mask=false 不加载模型、非法权重/比例/CUDA 与输出维度错误。另用官方 MobileNetV3 FP32 TorchScript 权重在 PyTorch 2.7.0 / CPU 下执行合成梯度图的连续推理和机位重置，alpha 尺寸/模式及状态接口通过，结果见 [pretrained_smoke.json](changes/V1-C010/pretrained_smoke.json)。该输入不含真实人物，不是分割质量评估。未做 CUDA 推理、4K 显存测试、真实视频分割、训练或参数优化，也未重跑无关的 40 项算法检查。
+- **来源与恢复：** API 依据 [RVM 官方推理说明](https://github.com/PeterL1n/RobustVideoMatting/blob/master/documentation/inference.md) 与 [v1.0.0 权重](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0)。[本次附件](changes/V1-C010/README.md) 保存修改前工具/文档快照、真实补丁、训练源码校验和验证摘要，编号不是 Git commit。移除 RVM 时按 C010 补丁处理类、方法分发、预热分支、专用测试和说明；保留 C009 抽帧/rembg 功能及训练模块，后续变更按意图合并并另记 C 编号。
+- **说明同步：** 更新 README、[抽帧指南](video_extraction.md)、当前索引和第 8/9.1 节。
+- **测试文件管理：** 沿用用户当前 `.gitignore` 对 `tests` 的忽略规则，新增检查仅保存在本地；完整新增内容同时保存在本次恢复补丁中。未修改用户的忽略偏好。
+
+<a id="v1-c011"></a>
+
+#### V1-C011：rembg/RVM 强制 GPU 推理（2026-11-02）
+
+- **需求与意图：** 用户明确要求两种神经网络分割都使用 GPU，完全取消 CPU 推理模式；不改变抽帧范围、输出目录或训练模型。
+- **接口与运行：** 统一新增 `--mask-device cuda|cuda:N`，默认 cuda，旧 `--rvm-device` 为别名；CPU/auto/MPS 设备选择不再接受。`require_cuda()` 检查 PyTorch CUDA 与设备索引，RVM 模型直接映射至 CUDA，输入和递归状态均驻留同一设备。原帧区间、RVM 预热、每机位状态重置、白底合成与清单保持；mask=false 和外部 mask 文件不调用神经模型。
+- **rembg 严格策略：** 导入 torch 预加载 CUDA/cuDNN DLL，通过 rembg 的 session registry 直接构造 session，以便设置 `session.disable_cpu_ep_fallback=1`。仅请求 CUDA EP，禁用运行时 fallback，并核对实际 session 的 CUDA 优先级与禁用回退选项。ORT 仍可能将 CPU EP 列为已注册能力；禁用图回退配置保证不支持的节点不能转到 CPU，运行时也不能降级。缺少 GPU/provider/DLL 或图算子不兼容均报错。
+- **依赖与环境：** 新增 `requirements-mask-gpu.txt`（历史文件，C013 已停用），复用公共约束，选定 rembg 2.0.69 和 CUDA 12.x GPU 包族 `onnxruntime-gpu>=1.21,<1.27`，避免新版默认 CUDA 13 包；两份核心 requirements 不变。当前用户 `.venv` 仍为 CPU ORT，文档给出先移除 onnxruntime、再安装 GPU profile 的命令；本任务未更换用户环境中的包。模型推理使用 GPU，视频解码、PNG IO 和合成仍沿用原图像流程。
+- **实际验证：** 13 项抽帧回归、11 项 RVM 集成和 6 项 [GPU 策略检查](../../tests/test_mask_gpu_policy.py)，合计 30 项通过。RVM 集成在真实 CUDA 上使用小型 TorchScript 替身；另外官方 MobileNetV3 FP32 权重在 RTX 5080 / PyTorch 2.7.0+cu128 上完成合成图连续推理与机位重置，四状态均为 CUDA。rembg 使用临时 target 安装的 ORT GPU 1.26.0 和已缓存的官方 u2net_human_seg 权重，禁用 CPU 图回退后完成合成图真实 GPU 推理。结果见 [RVM GPU 检查](changes/V1-C011/gpu_smoke.json) 和 [rembg GPU 检查](changes/V1-C011/rembg_gpu_smoke.json)。可选依赖 Windows/Python 3.12 解析通过；无实际视频、训练、参数更新或 4K 质量/显存结论。
+- **兼容与来源：** 原 DuoGS/DualRep 训练 Python、YAML、loss/梯度、checkpoint、归档和源码签名保持原样；旧 CPU 推理命令不再兼容。CPU 版本能力与检查事实继续保留在 C009/C010 历史中。ORT 配置依据 [官方 CUDA 说明](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html) 和官方 session 配置定义。rembg registry 用于传入自定义 SessionOptions，GPU profile 固定其已核对接口版本。
+- **恢复与说明：** [附件](changes/V1-C011/README.md) 保存 C011 前的代码/说明、真实补丁、校验和实际检查结果；恢复 CPU 支持时按 C011 范围处理，不覆盖 C010 时序状态或后续逻辑，恢复另记 C 编号。更新 README、[抽帧指南](video_extraction.md) 及第 8/9.1 节；测试沿用用户现有 Git 忽略规则，本地保存。
+
+<a id="v1-c012"></a>
+
+#### V1-C012：GPU 优先并保留 CPU 选择与回退（2026-11-02）
+
+- **需求与意图：** 按用户最新约定恢复 CPU 支持：默认优先 GPU，GPU 不可用或显式指定 CPU 时使用 CPU；rembg、RVM 和后续新增分割方法共用此原则。C011 的严格 GPU-only 要求作为历史保留，本条取代其运行规则。
+- **共享接口：** [抽帧脚本](../../utils/extract_video_frames.py) 的 `MaskDevicePolicy` 管理 `--mask-device auto|cpu|cuda|cuda:N`，默认 auto，保留 `--rvm-device` 别名。显式 CPU 不探测 CUDA；无 CUDA、无对应推理 provider 或 GPU 设备执行失败时打印原因，切到 CPU 并重试当前帧一次，后续继续 CPU。非法输入、无效模型和越界 GPU 编号仍报错；CPU 重试失败正常终止。
+- **后端适配：** rembg 保留 GPU session 内部禁用隐式 ORT 回退的设置，由公共策略显式重建 CPU session，避免实际设备与日志不一致。RVM 将模型与上一有效帧的四个循环状态迁移 CPU，重试同一帧而不重复推进状态；换机位仍重置。预热、帧区间、编号、白底合成与发布流程不变。清单记录 requested_device、最终 device 和 fallback_reason，rembg 同步实际 provider。
+- **依赖及后续接入：** 保留 GPU profile（历史文件，C013 已停用），新增互斥的 CPU profile（历史文件，C013 已停用）。GPU ORT 自带 CPU provider，不安装两个同名模块的 ORT 发行包；核心 requirements 不变。新增 [utils/AGENTS.md](../../utils/AGENTS.md) 要求未来神经分割后端复用设备策略、处理时序状态迁移并记录回退。未更换用户环境。
+- **实际验证：** 20 项设备/RVM 检查和 13 项抽帧回归共 33 项通过，包括实际 FFmpeg/OpenCV 合成视频、显式 CPU、CUDA/provider 不可用、运行中 GPU 失败重试、RVM 连续状态及普通输入错误不回退。另以官方 RVM FP32 和 rembg u2net_human_seg 权重分别完成 auto→cuda:0 与显式 cpu 的合成 RGB 推理；RTX 5080、PyTorch 2.7.0+cu128、临时隔离 ORT GPU 1.26.0，记录见 [device_smoke.json](changes/V1-C012/device_smoke.json)。不涉及实际视频、训练、优化器更新或质量/4K 显存评估。
+- **范围与恢复：** 原 DuoGS/DualRep 训练 Python/YAML、核心依赖、checkpoint 与恢复签名保持不变；52 个保护文件逐一校验。修改前快照、补丁与检查日志见 [C012 附件](changes/V1-C012/README.md)。如要回到 C011，只按此条恢复设备策略及专用说明，保留后续变更并新增 C 编号；本地测试与附件继续遵循用户现有 Git 忽略规则。
+- **文档同步：** 更新 README、抽帧指南、版本指针、索引及第 8/9.1 节；C009—C011 的历史需求和证据不改写。
+
+<a id="v1-c013"></a>
+
+#### V1-C013：统一模型路径与离线缓存发现（2026-11-02）
+
+- **需求与意图：** 用户要求通过一个 `--mask-model` 文件参数配合 `--mask-method` 选择权重；省略路径时先查项目 checkpoints 及子目录，再查该模型常用缓存。原 `--rvm-checkpoint` 移除，两份已由用户删除的 mask requirements 不恢复。
+- **解析规则：** `resolve_mask_model()` 优先使用显式文件；否则依次递归查项目 `checkpoints/<method>`、整个 `checkpoints`、rembg 的 U2NET_HOME/默认 .u2net、Torch Hub 标准 checkpoints。环境变量 TORCH_HOME/XDG_CACHE_HOME/XDG_DATA_HOME 参与标准路径计算；不扫描整个用户目录、不自动下载或搬移模型，也不读取其他进程中的 hub.set_dir 状态。每层按支持变体顺序选择，同名多份要求显式指定；缺失、错误格式或明确路径失效直接报错。
+- **后端与记录：** rembg 根据标准文件名选对应架构 session，再用本地子类覆盖 download_models 直接返回所选路径，保留原归一化和输出处理，无全局环境变量或第三方文件修改。RVM 接收同一参数的 FP32 TorchScript。两者均打印绝对路径并记录 checkpoint/SHA-256；GPU 优先、CPU 回退、RVM 连续状态、帧区间、预热与发布流程不变。具体支持文件名和优先级见 [抽帧指南](video_extraction.md)。
+- **依赖与范围：** README/指南改为直接安装命令并沿用公共依赖约束；历史 C011/C012 文件记录保留，明确已停用。根 checkpoints 加入 Git 忽略规则，utils/AGENTS 补充统一模型入口约定。原 DuoGS/DualRep 训练 Python/YAML 与两份核心 requirements 未改动，不涉及模型训练或 checkpoint 格式。
+- **实际验证：** 27 项模型检索/设备/RVM 检查与 13 项抽帧回归，共 40 项通过，包括嵌套目录、搜索优先级、环境变量缓存、显式路径覆盖、重复/缺失/格式错误和旧参数移除；使用 FFmpeg/OpenCV 合成视频。官方 rembg 从实际 C 盘 .u2net 缓存发现、RVM 从明确文件加载，均完成 auto→CUDA 和显式 CPU 的合成 RGB 推理，验证本地 rembg 子类确实加载指定 ONNX。未运行真实数据、训练或参数更新。
+- **恢复依据：** [C013 附件](changes/V1-C013/README.md) 保存修改前快照、真实补丁、保护文件哈希和验证日志。编号不是 Git commit；恢复 C012 接口时按此范围合并，不自动恢复用户主动删除的依赖文件，不覆盖后续修改。检查与附件继续遵循本地 Git 忽略规则。
+- **文档同步：** 当前索引、README、抽帧指南、第 8/9.1 节及工具维护约定已同步。
 
 ### 文档与维护约定变更
 
@@ -728,6 +782,14 @@ A 的配置、loss、optimizer 参数组、KNN 与 owner/ref 状态均在 `skins
 
 2026-10-30 的 V1-C009 单独执行了 13 项视频工具检查，全部通过，包括临时 MP4 的 OpenCV 解码与便携 FFmpeg 7.1 的真实帧内容比较。原训练源码保持不变，未重跑既有 40 项算法检查。自动分割仅检查 mock session 接口，实际模型推理和数据质量未验证；用户实际视频未执行抽帧。
 
+2026-11-02 的 V1-C010 通过 24 项视频工具检查（13 项原检查与 11 项 RVM 检查），实际运行 OpenCV/FFmpeg 合成 MP4；RVM 状态语义使用小型 TorchScript 替身检查，另有官方 FP32 权重在 CPU 上的合成输入接口检查。训练源码/核心依赖保持原样；没有真实数据、CUDA 推理、4K 显存或训练质量结论，详细边界见顶部 C010 记录与附件。
+
+同日 V1-C011 将神经 mask 改为强制 CUDA 后，通过 30 项工具检查；官方 RVM 与 rembg 权重另在 RTX 5080 上对合成 RGB 完成真实 GPU 推理。rembg GPU 依赖仅安装在临时 target，未替换用户 `.venv` 的 CPU ORT。原训练源码与核心依赖保持不变，没有实际视频或训练验证，详见 C011 与附件。
+
+同日 V1-C012 恢复 CPU 并统一 GPU 优先/CPU 重试策略后，通过 33 项工具检查；官方 RVM 与 rembg 模型各完成 GPU、CPU 两条路径的合成 RGB 推理。复用已存在的临时 ORT GPU，用户环境与 52 个训练/配置保护文件不变；未执行实际数据或训练，详见 C012 与附件。
+
+同日 V1-C013 统一模型参数与本地搜索后，通过 40 项工具检查；官方 rembg 从实际缓存发现，RVM 指定文件加载，各完成 GPU/CPU 合成图推理。52 个训练/配置保护文件不变；未安装依赖、未下载新模型、未运行实际视频或训练，详见 C013 与附件。
+
 ```powershell
 python -m DualRep.checks
 python -m compileall -q DualRep
@@ -756,6 +818,14 @@ V1-C007 在根 README 和新 requirements 文件增加 uv 安装路线，并忽�
 V1-C008 将 uv 默认依赖统一到 PyTorch 2.7.0 / CUDA 12.8，并将 NumPy/OpenCV 约束统一放入公共 requirements。Python/YAML、loss、梯度与状态逻辑保持不变；这里只验证依赖解析与文件/文档完整性，CUDA 扩展需要在目标机器重新构建。
 
 V1-C009 在根 utils 增加独立的多视角抽帧与 mask 工具，以及对应测试、README 和使用指南。它不被训练入口自动调用，也不改动任何原训练模块；取消此工具时不会改变 joints/skins 的训练和恢复路径。
+
+V1-C010 为共享工具增加 RVM/rembg 选择。RVM 的模型和递归状态在预处理进程中独立管理，不进入训练 checkpoint、joints 归档或 skins 参数；新增专用测试，原训练模块与核心依赖未改动。
+
+V1-C011 强制两个神经 mask 后端使用 CUDA，加入严格 rembg session 配置及可选 GPU 依赖 profile；统一设备参数，不再保留 CPU 推理分支。相关改动仍只位于共享预处理工具、检查与说明，训练模块及其状态格式不变。
+
+V1-C012 按新要求用共享 `MaskDevicePolicy` 替代 GPU-only 运行规则，默认 auto 优先 GPU，显式 cpu 或 GPU/backend 失败时使用 CPU。rembg 重建 CPU session，RVM 迁移模型和已有循环状态并重试当前帧；清单记录请求/实际设备与原因。独立 CPU profile 和 utils/AGENTS.md 补充依赖及后续算法约定，训练模块不变。
+
+V1-C013 用 `resolve_mask_model()` 与 `model_search_roots()` 统一权重查找，`--mask-model` 从 rembg 名称改为两种方法共用的文件路径，移除 RVM 专用 checkpoint 参数。本地 rembg session 复用架构预处理，覆盖下载入口直接加载目标文件。只影响独立预处理工具、测试和说明，原训练模块不变；用户已删除的可选依赖文件不重建。
 
 新增模块集中在 `DualRep/`。第一阶段通过 `joints/stage1.py` 包装器执行 `joints/baseline_train.py` 中复制的 joints 循环；第二阶段新增局部驱动的时域 skins。checkpoint hook、恢复游标和调度只修改本地副本，原根目录 `train.py` 已恢复。`render.py`、`scene/`、`utils/`、`gaussian_renderer/` 和 `DynamicGaussianViewer/` 源码也保持原样。
 
