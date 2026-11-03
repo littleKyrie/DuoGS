@@ -4,6 +4,8 @@
 
 ## 参数与输出约定
 
+抽帧后的标定与片段首帧点云可以通过根目录 convert.py 的两种模式准备，具体命令见文末“标定与固定相机复用”。
+
 | 参数 | 含义与默认值 |
 | --- | --- |
 | `-i / --input` | 必填；包含各机位视频的目录，仅扫描当前层。 |
@@ -15,6 +17,7 @@
 | `--backend auto/ffmpeg/opencv` | 默认 auto：有 FFmpeg 时优先使用，否则使用 OpenCV。 |
 | `--ffmpeg` | FFmpeg 可执行文件名或绝对路径，默认从 PATH 查找 `ffmpeg`。 |
 | `--extensions` | 默认 `.mp4`，大小写不敏感；例如 `.mp4 .mov .avi`。同名视频不能产生重复机位名。 |
+| `--exclude-camera-indices / --exclude-cameras` | 接受多个从 1 开始的排序索引，在视频检查和抽帧前排除对应机位，例如 `--exclude-cameras 95 121`。 |
 | `--keep-frame-ids` | 保留原视频帧号作为时间目录名；默认从 0 重新连续编号。 |
 | `--mask-dir` | 可选的现成灰度 mask 根目录，需开启 mask；沿用默认方法时读取外部 mask，与 `--mask-method rvm` 互斥。 |
 | `--mask-model` | 两种方法统一的本地模型文件路径，按 `--mask-method` 加载；省略时按下文搜索顺序查找。rembg 使用标准文件名的 ONNX，RVM 使用 FP32 TorchScript。 |
@@ -36,6 +39,36 @@
 ```
 
 清单记录原视频路径、尺寸、容器报告的 FPS/帧数、原始 `[start,end)`、逐帧编号映射、训练输出帧范围和 mask 方式。`calibration_prepared=false` 表示此工具没有准备相机/点云，不表示现有相机文件已经被检查。
+
+## 视频差异告警与机位排除
+
+C017 起，机位之间报告的帧数或 FPS 不一致、请求 end 超过部分视频尾部，以及正常解码提前结束，均打印 WARNING 并继续处理。程序采用用户指定的“缺失发生在尾部”假设，按解码帧编号对应时间目录。差异告警和实际缺失范围会写入 frame_manifest.json，供人工检查同步情况。实际中间丢帧仍可能造成后续机位时间错位，应结合画面或时间戳确认。
+
+例如请求 `[1500,1750)`，某机位只解码到编号 1746，就保存该机位的 1500～1746，在源帧 1747～1749 对应目录中留空该机位图片。帧目录仍按完整请求范围建立，所有机位均缺失的尾部目录可以为空。PNG 文件只覆盖实际解码成功的帧，RVM 预热与状态按该机位实际可用的连续帧推进。读取失败导致 OpenCV 提前停止时，同样记录为假定尾部缺失。FFmpeg 返回失败状态、文件无法打开、非法尺寸、分割错误等仍作为失败终止本次运行。
+
+排除参数的编号与 convert 一样从 1 开始，第 1 个编号对应列表第 0 个位置。抽帧脚本先列出当前层符合 extensions 的全部视频，按视频文件名的不区分大小写字典序排序，建立完整索引，再排除指定项。比如 `001.mp4～130.mp4` 的完整列表中，95 对应 `095.mp4`。数字名称按字典序排列，例如 `1.mp4`、`10.mp4`、`2.mp4`。至少保留一个视频，索引 0、负数、越界或全部排除会报错。排除发生在元数据检查前，因此被排除机位的 FPS、帧数和解码情况不会影响本次提取。
+
+```powershell
+uv run python utils/extract_video_frames.py -i "F:/datasets/DanceSmash/0721/2026-07-21-162239" -o "data/DanceSmash/0721/2026-07-21-162239" --start 1500 --end 1750 --mask --mask-method rvm --exclude-cameras 95
+```
+
+frame_manifest.json 新增以下信息。
+
+| 字段 | 含义 |
+| --- | --- |
+| `camera_mapping` | 排除前的完整视频列表，保存 index、video_name、原始 path、image_name 和 excluded。index 始终使用原始排序编号。 |
+| `videos[*].camera_index` | 本次保留机位在上述完整列表中的索引。输出图片名称继续使用原视频 stem。 |
+| `videos[*].extracted_frame_count` | 该机位实际保存的图片数量，RVM 预热帧另行处理。 |
+| `videos[*].extracted_source_start/end_exclusive` | 实际保存图片对应的源帧区间。无图片时区间为空。 |
+| `videos[*].missing_source_range` | 假定缺失的尾部源帧 `[start,end)`，没有缺失时为 null。 |
+| `warnings` | 元数据差异和实际短帧告警。 |
+| `extracted_image_count` | 全部保留机位实际保存的图片总数。 |
+| `all_requested_images_present` | 所有保留机位是否都有完整请求区间的图片。 |
+| `fps / fps_reference_video` | 第一个保留机位报告的 FPS 及其文件名。各机位自己的 FPS 保存在 videos 中。 |
+
+frame_count 和 frame_mapping 仍描述请求范围，可用 videos 内的实际区间判断各机位图片是否存在。完成后程序打印实际图片数量和请求帧目录数量。清单存在表示本次处理结束，是否齐全请检查 all_requested_images_present。
+
+两个脚本的索引规则一致，各自的排序对象是本次输入列表。抽帧排除后，其余文件的名字与原视频对应。若把这些图片交给 convert，其输入列表已缩小，排序索引可能变化，应按文件名及对照记录核验。人工处理缺失图片和同步后，再将完整的选定机位序列用于训练。
 
 ## 保留背景
 
@@ -144,7 +177,7 @@ RVM 的预测包含 foreground 和 alpha；当前工具只使用 alpha，与原�
 
 - 神经网络 mask 默认优先 GPU，必要时回退或显式使用 CPU。一次处理一路视频、单张图像。临时 PNG 位于输出目录下的 `.extract-*` 中。完成所有机位后再发布帧目录，最后写清单；解码/分割失败会清理临时目录。文件系统故障或发布阶段中断可能留下尚无清单的目录，应人工检查后使用新输出目录重试。
 - 输出目录可以已有相机标定等非时间目录文件，但只要存在数字时间目录或 `frame_manifest.json` 就拒绝运行，防止混合两次提取；不提供覆盖选项。输入与输出不能相同或相互嵌套。
-- 不对齐视频、不推断偏移、不插帧或截短不同机位。FPS 不一致、已知帧数不足、实际解码数量不足、mask 尺寸不符都会报错；容器元数据检查不能替代用户对同步和缺帧的校验。
+- 视频按请求帧编号提取，FPS/帧数差异和尾部不足告警后继续。各机位保存实际可用图片，清单记录缺失区间。训练前由用户检查同步及图片齐全性，mask 尺寸不符等处理错误会终止运行。
 - 不改变图像分辨率、不做去畸变，也不生成 `transforms.json`、COLMAP 标定或 PLY。若视频旋转元数据导致解码尺寸与报告值不同，脚本报错，需先明确统一朝向和标定对应关系。
 - 当前示例视频为 25 FPS，抽取连续帧后 DualRep 的 `data.fps` 仍应设置为 25。上述默认重编号例子的训练范围为 `[0,100)`；保留源帧号时为 `[100,200)`。
 - `-s` 应指向含数字时间目录及对应相机标定的输出目录。完整场景与人物白底请使用两个不同输出目录。后续模型可以保存到 `output/DanceSmash/0722/2026-07-22-213450/duogs/` 或 `dualrep/` 下各自实验子目录；根 data/output 已被 Git 忽略。
@@ -168,3 +201,54 @@ RVM 的预测包含 foreground 和 alpha；当前工具只使用 alpha，与原�
 同日 C011 改为 GPU-only 后，13 项回归、11 项 CUDA RVM 集成与 6 项设备/provider 策略检查共 30 项通过。另以 RTX 5080 实际检查官方 RVM 模型与 rembg 模型的合成图 GPU 推理，rembg 使用临时隔离的 ORT GPU 1.26.0、原 `.venv` 未改动。图 CPU 回退与运行时 fallback 均禁用；此检查验证接口和设备策略，不评价人物质量、4K 显存或训练效果。证据见 [C011 附件](changes/V1-C011/README.md)。
 
 同日 C012 按新约定恢复 CPU 支持并统一 GPU 优先策略，替代 C011 的 GPU-only 运行规则。20 项设备/RVM 检查与 13 项抽帧回归共 33 项通过，包括显式 CPU、CUDA/provider 不可用、GPU 推理失败后重试、RVM 状态连续性以及无关输入错误不回退。另以官方 RVM/rembg 模型分别完成 auto→cuda:0 与显式 cpu 的合成 RGB 推理；使用已有临时 ORT GPU 1.26.0，未更换用户环境。证据见 [C012 附件](changes/V1-C012/README.md)。未抽取实际数据、未训练，也未评价人物分割质量或 4K 显存。
+
+## 标定与固定相机复用
+
+### 按排序索引排除机位
+
+两种模式均接受 `--exclude-camera-indices 1 95`，简写别名为 `--exclude-cameras 1 95`。程序按本次 `-s/input` 下图片的相对文件名进行不区分大小写的字典序排序，编号从 1 开始，编号 1 对应排序列表的第 0 个位置。比如完整文件为 `001.png` 到 `130.png` 时，95 对应 `095.png`。名称为 Alpha、middle、zebra 时，分别对应 1、2、3。数字名称的顺序按字典序确定，例如 `1.png`、`10.png`、`2.png`。
+
+convert 的输入是抽帧图片，图片保留视频文件名 stem 时可对应原机位。图片的 COLMAP image_id/camera_id 由数据库管理，排除参数使用本次输入列表的排序索引。若输入列表缺少或新增文件，排序索引可能改变，请查看终端列出的排除项及输出 `camera_selection.json` 中的完整 index/name/excluded 对照。reuse 另记录 used，表示该机位实际参与本次复用。
+
+```powershell
+uv run python convert.py --mode calibration -s "data/DanceSmash/0721/calibration_filtered" --exclude-cameras 95
+uv run python convert.py --mode reuse -s "data/DanceSmash/0721/clip_01" --calibration_path "data/DanceSmash/0721/calibration" --exclude-cameras 95 121
+```
+
+两条命令的 input 图片应事先放入各自源目录。标定模式通过 `camera_selection_images.txt` 向 feature_extractor 传入保留列表，复用模式在构建新首帧数据库和已知位姿模型前筛选。输入图片仍保留在原位置。至少需要两个保留机位，reuse 还要求至少两个已注册视角实际可用。索引 0、负数或越界索引会报错。
+
+启用排除时，标定输出需要使用含 input 的新工作目录，已有 distorted/sparse/images 等结果会触发检查，以避免旧数据库匹配继续使用被排除机位。`--skip_matching` 不能与标定排除同时使用。reuse 沿用新输出目录要求。抽帧脚本也提供同名排除参数，其排序对象是本次输入视频列表，FPS/帧数差异按前述告警规则处理。
+
+`convert.py --mode calibration` 为默认模式，从 `-s/input` 估计相机并输出去畸变图像、COLMAP 模型和 `sparse/0/points3d.ply`。例如在项目根目录执行以下命令。
+
+```powershell
+uv run python convert.py --mode calibration -s "data/DanceSmash/0722/calibration" --camera SIMPLE_RADIAL
+```
+
+同一相机布置下的新片段，先把其训练首帧的同步多视角原始图片放入 `clip_01/input`，文件名与标定机位保持一致，然后执行复用模式。
+
+```powershell
+uv run python convert.py --mode reuse -s "data/DanceSmash/0722/clip_01" --calibration_path "data/DanceSmash/0722/calibration"
+```
+
+`--calibration_path` 指向含 `distorted/sparse/0` 的标定根目录。输入图片使用原始标定尺寸，程序按注册机位名称选择共同视角，缺少的已标定机位打印 warning，至少需要两个有效视角。未注册的机位可在后续补充标定后使用。复用适用于相机位置、镜头参数和输入裁剪保持一致的采集片段。
+
+复用流程先为新首帧提取特征并生成新数据库，再按名称把标定内参写入数据库，为新的 image_id/camera_id 建立对应的已知位姿文本模型，重置全部旧点观测，进行匹配与固定内参的 point_triangulator 三角化。输出内外参与原标定逐项校验后，执行首帧去畸变，写出含零法线的彩色 PLY。几何关系保持在标定世界坐标系。流程依据 COLMAP 的已知相机位姿重建接口。[官方流程](https://colmap.github.io/faq.html#reconstruct-sparse-dense-model-from-known-camera-poses)
+
+主要输出如下。
+
+```text
+clip_01/
+  input/                         原始首帧多视角图片
+  distorted/database.db          新首帧特征及匹配
+  distorted/sparse/0/            新首帧三角化模型
+  images/                        首帧去畸变图片
+  sparse/0/                      去畸变后的模型
+  sparse/0/points3d.ply           训练初始化点云
+```
+
+把 `images/` 中的首帧图片放入训练序列的起始数字目录，例如 `0/`。后续帧继续使用同一标定和相同去畸变设置，组织为 `1/`、`2/` 等，再将 `-s` 指向 `clip_01` 训练。模式 reuse 当前准备一个首帧，多帧图片准备按前述逐帧去畸变流程执行。
+
+复用要求输出位置尚无 distorted/sparse/images 或缩放图片目录，`input/` 和已有数字帧目录可以存在。重建阶段在临时目录执行，子命令失败或固定参数校验失败时清理临时结果，可修正后重试。发布阶段的文件系统错误可能留下部分目录，需检查后换新输出位置。`--skip_matching` 与 reuse 互斥，`--resize` 在两种模式均可使用。COLMAP 不在 PATH 时，通过 `--colmap_executable` 指定程序路径。
+
+C015 的 12 项合成转换检查覆盖旧流程结束统计、复用 CLI、数据库 ID 重映射、固定内参写入、位姿变化拒绝、缺少机位/尺寸错误、空点云和失败重试。COLMAP 命令使用替身，实际 COLMAP 版本和重建质量需在用户环境验证。

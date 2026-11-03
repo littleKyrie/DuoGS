@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import importlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -50,6 +51,9 @@ def parser():
     result.add_argument("--backend", choices=("auto", "ffmpeg", "opencv"), default="auto")
     result.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg executable name or full path")
     result.add_argument("--extensions", nargs="+", default=[".mp4"], help="Video suffixes, e.g. .mp4 .mov .avi")
+    result.add_argument("--exclude-camera-indices", "--exclude-cameras", dest="exclude_camera_indices",
+                        nargs="+", type=int, default=[], metavar="INDEX",
+                        help="Exclude 1-based indices in the sorted input video list before inspection")
     result.add_argument("--keep-frame-ids", action="store_true", help="Keep source frame numbers instead of starting at zero")
     result.add_argument("--mask-dir", type=Path,
                         help="Existing grayscale masks: <directory>/<SOURCE_FRAME>/<CAMERA>.png; white is foreground")
@@ -78,7 +82,7 @@ def discover_videos(source, extensions):
     return paths
 
 
-def inspect_videos(paths, end):
+def inspect_videos(paths, end, warnings=None):
     import cv2
 
     videos = []
@@ -94,14 +98,27 @@ def inspect_videos(paths, end):
                 raise ValueError("Invalid video dimensions/FPS: " + str(path))
             frame_count = int(count) if math.isfinite(count) and count > 0 else 0
             if frame_count and end > frame_count:
-                raise ValueError(f"{path.name}: end={end} exceeds reported frame count {frame_count}")
+                message = f"{path.name}: requested end={end} exceeds reported {frame_count} frames; treating missing frames as tail loss"
+                logging.warning(message)
+                if warnings is not None:
+                    warnings.append(message)
             videos.append(VideoInfo(path, float(fps), int(width), int(height), frame_count))
         finally:
             capture.release()
 
-    # Extraction does not invent synchronization or silently resample cameras.
+    # Continue by decoded frame index under the user's tail-loss assumption.
+    if len({video.frame_count for video in videos}) > 1:
+        message = "Camera frame counts differ; continuing with tail-loss assumption: " + ", ".join(
+            f"{video.path.name}={video.frame_count}" for video in videos)
+        logging.warning(message)
+        if warnings is not None:
+            warnings.append(message)
     if any(not math.isclose(video.fps, videos[0].fps, abs_tol=0.001, rel_tol=0) for video in videos):
-        raise ValueError("Camera FPS values differ; synchronize/resample videos before extraction")
+        message = "Camera FPS values differ; continuing by frame index for manual synchronization review: " + ", ".join(
+            f"{video.path.name}={video.fps:.6f}" for video in videos)
+        logging.warning(message)
+        if warnings is not None:
+            warnings.append(message)
     return videos
 
 
@@ -118,11 +135,11 @@ def decode_opencv(video, start, end, destination):
         for frame in range(end):
             if frame < start:
                 if not capture.grab():
-                    raise RuntimeError(f"{video.path.name}: video ended before source frame {frame}")
+                    break
                 continue
             ok, bgr = capture.read()
             if not ok:
-                raise RuntimeError(f"{video.path.name}: failed to decode source frame {frame}")
+                break
             image = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
             image.save(destination / f"{frame - start:09d}.png", compress_level=3)
     finally:
@@ -436,8 +453,20 @@ def extract(args):
     existing_frames = output.is_dir() and any(path.is_dir() and path.name.isdecimal() for path in output.iterdir())
     if manifest_path.exists() or existing_frames or any(path.exists() for path in destinations):
         raise FileExistsError("Output already contains this extraction or a requested frame directory; choose a fresh output")
-    paths = discover_videos(source, args.extensions)
-    videos = inspect_videos(paths, args.end)
+    all_paths = discover_videos(source, args.extensions)
+    excluded = set(args.exclude_camera_indices)
+    if any(index < 1 or index > len(all_paths) for index in excluded):
+        raise ValueError(f"Camera indices must be in [1, {len(all_paths)}] for the sorted input video list")
+    camera_mapping = [dict(index=index, video_name=path.name, path=str(path), image_name=path.stem + ".png",
+                           excluded=index in excluded) for index, path in enumerate(all_paths, start=1)]
+    for camera in camera_mapping:
+        if camera["excluded"]:
+            print(f"Excluded input camera {camera['index']} = {camera['video_name']}", flush=True)
+    paths = [path for index, path in enumerate(all_paths, start=1) if index not in excluded]
+    if not paths:
+        raise ValueError("At least one video must remain after camera exclusion")
+    warnings = []
+    videos = inspect_videos(paths, args.end, warnings)
 
     executable = shutil.which(args.ffmpeg)
     backend = args.backend
@@ -456,8 +485,10 @@ def extract(args):
     if rvm_active:
         mask_metadata["warmup_frames"] = args.start - decode_start
 
-    # Stage all cameras before publishing a complete multi-view frame set.
+    # Stage all available images before publishing the requested frame directories.
     output.mkdir(parents=True, exist_ok=True)
+    video_records = []
+    indices = {camera["path"]: camera["index"] for camera in camera_mapping}
     with tempfile.TemporaryDirectory(prefix=".extract-", dir=output) as temporary:
         staging = Path(temporary)
         for frame in output_ids:
@@ -471,10 +502,21 @@ def extract(args):
             else:
                 decode_opencv(video, decode_start, args.end, decoded)
             files = sorted(decoded.glob("*.png"))
-            if len(files) != args.end - decode_start:
-                raise RuntimeError(f"{video.path.name}: expected {args.end - decode_start} decoded frames, received {len(files)}")
+            if len(files) > args.end - decode_start:
+                raise RuntimeError(f"{video.path.name}: decoder returned too many frames")
+            available_end = max(args.start, decode_start + len(files))
+            missing_range = [available_end, args.end] if available_end < args.end else None
+            if missing_range:
+                message = (f"{video.path.name}: missing source frames [{available_end}, {args.end}); "
+                           "treated as tail loss, leaving these camera images absent")
+                logging.warning(message)
+                warnings.append(message)
+            video_records.append(dict(asdict(video), path=str(video.path), image_name=video.path.stem + ".png",
+                                      camera_index=indices[str(video.path)], extracted_frame_count=available_end - args.start,
+                                      extracted_source_start=args.start, extracted_source_end_exclusive=available_end,
+                                      missing_source_range=missing_range))
 
-            for ordinal, source_frame in enumerate(range(decode_start, args.end)):
+            for ordinal, source_frame in enumerate(range(decode_start, decode_start + len(files))):
                 path = decoded / f"{ordinal:09d}.png"
                 output_frame = source_frame if args.keep_frame_ids else source_frame - args.start
                 target = staging / str(output_frame) / f"{video.path.stem}.png" if source_frame >= args.start else None
@@ -498,15 +540,19 @@ def extract(args):
             "version": 1, "source_path": str(source), "output_path": str(output), "backend": backend,
             "start": args.start, "end_exclusive": args.end, "frame_count": len(frames),
             "output_frame_st": output_ids[0], "output_frame_ed": output_ids[-1] + 1,
-            "fps": videos[0].fps, "mask": mask_metadata,
+            "fps": videos[0].fps, "fps_reference_video": videos[0].path.name, "mask": mask_metadata,
+            "warnings": warnings, "synchronization_policy": "frame_index_assume_tail_loss_manual_review",
+            "camera_mapping": camera_mapping,
             "frame_mapping": [{"output": out, "source": src} for src, out in zip(frames, output_ids)],
-            "videos": [dict(asdict(video), path=str(video.path), image_name=video.path.stem + ".png") for video in videos],
+            "videos": video_records,
+            "extracted_image_count": sum(record["extracted_frame_count"] for record in video_records),
+            "all_requested_images_present": all(record["missing_source_range"] is None for record in video_records),
             "calibration_prepared": False,
-            "notes": "Images only. Prepare undistorted/centered calibration and initial PLY separately. Synchronization is assumed."
+            "notes": "Frame-index alignment assumes tail loss. Review warnings and missing camera images before training."
         }
         (staging / "frame_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        # Publish the manifest last; its presence marks a fully decoded extraction.
+        # Publish the manifest last, including any expected missing tail images.
         for destination in destinations + [manifest_path]:
             if destination.exists():
                 raise FileExistsError("Output changed during extraction: " + str(destination))
@@ -523,7 +569,8 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError, ImportError) as error:
         print("Extraction failed: " + str(error), file=sys.stderr)
         return 1
-    print(f"Saved {manifest['frame_count']} frames x {len(manifest['videos'])} cameras to {manifest['output_path']}")
+    print(f"Saved {manifest['extracted_image_count']} images in {manifest['frame_count']} requested frame directories "
+          f"from {len(manifest['videos'])} selected cameras to {manifest['output_path']}")
     print("Frame mapping and FPS: " + str(Path(manifest["output_path"]) / "frame_manifest.json"))
     return 0
 
