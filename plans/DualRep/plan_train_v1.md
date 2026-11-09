@@ -1,6 +1,7 @@
 # DualRep 两阶段训练整合方案
 
 日期：2026-10-26  
+方案补充：2026-11-09，第 10.5 节定义训练恢复基础设施，第 10.6 节区分训练恢复、阶段一归档和阶段二验证与读取；本次只更新方案，尚未实施代码迁移。
 状态：v1 设计方案；2026-10-27 已按后续授权实现 `DualRep/` 的 A 方案及合成逻辑检查，并增加阶段一完整 checkpoint 恢复和 `-s/--source_path`、`-m/--model_path` 入口。运行与实现边界见 [implementation_v1.md](implementation_v1.md)。下文“本轮只更新文档”等语句保留为方案制定时的历史范围；当前执行范围以用户后续代码实现授权为准，真实训练仍由用户手动完成。
 文档位置：`plans/DualRep/plan_train_v1.md`；实验代码工作区：项目根目录下的 `DualRep/`。  
 Baseline：当前工作区 DuoGS，参考提交 `dd22624`。  
@@ -371,7 +372,7 @@ relocation 的直接作用通常是复用已分配的低贡献槽位，让固定
 
 ### 10.1 目录组织
 
-Markdown 方案统一放在 `plans/DualRep/`。当前实际存在的文件为 `plans/DualRep/plan_train_v1.md`，不在 `plan/` 或实验代码目录再维护副本。以下代码目录是下一轮实施建议，本次不创建。
+Markdown 方案统一放在 `plans/DualRep/`。当前实际存在的文件为 `plans/DualRep/plan_train_v1.md`，不在 `plan/` 或实验代码目录再维护副本。以下目录记录原始实施组织；恢复代码的后续目标结构以第 10.5 节为准，阶段交接的命名与职责以第 10.6 节为准，本次不创建目标代码目录。
 
 ```text
 plans/
@@ -393,9 +394,9 @@ DualRep/
     baseline_train.py           # 从原代码复制的 joints 循环，本地 checkpoint hooks
     baseline_provenance.json    # 原始版本、文件 hash 与复制范围
     stage1.py                   # 本地训练副本的进程包装器
-    resume.py                   # 完整帧内/帧间恢复状态
-    sequence.py                 # 冻结轨迹 provider、身份/生命周期
-    storage.py                  # 按帧分片、CPU/磁盘缓存
+    resume.py                   # 当前阶段一恢复实现；计划按 10.5 迁移
+    sequence.py                 # 当前轨迹读取；计划按 10.6 明确为 joint_trajectory.py
+    storage.py                  # 当前归档写入；计划按 10.6 明确为 joint_archive.py
   skins/
     temporal.py                 # 公共时间 opacity 与外观参数
     initialization.py           # joints 生成通用种子记录
@@ -416,7 +417,7 @@ DualRep/
     diagnostics.py              # 无真值的约束/稳定性/冗余诊断
   utils/
     config.py                   # 现有 YAML 依赖即可满足的配置读取
-    checkpoint.py               # 公共状态封装与版本检查
+    checkpoint.py               # 当前通用工具与 skins 保存/加载；计划按 10.5 拆分
     memory.py                   # 容量受限缓存、设备统计
     io.py                       # 新工作区特有的 IO 辅助
   checks/
@@ -467,6 +468,231 @@ train -> skins.trainer -> 已选择的位置策略 -> joints provider
 6. 对当前工作树执行引用搜索、未选择策略缺席时的导入检查、公共契约检查，并复查文件变更清单，确认未连带修改根目录 baseline。
 
 以上清理目标是当前可运行工作树没有失效依赖或隐藏配置引用。Git 历史和用户保留的旧实验记录继续记录旧方案，不要求抹去历史。每轮替换前保存清晰的版本变更，以便独立回退；后续若重构到根目录，也应继续维护这一依赖方向。
+
+<a id="training-resume-design"></a>
+
+### 10.5 训练恢复基础设施重构方案（2026-11-09，待实施）
+
+本节基于对当前 `DualRep/train.py`、`joints/resume.py`、`utils/checkpoint.py` 和 `skins/trainer.py` 的 review 补充。用户认可“通用恢复基础设施 + 阶段专用实现”的方向；以下目录、类名及接口是本次提出的具体方案，尚未成为运行代码。此次只修改文档，不迁移模块、不修改 checkpoint、不执行训练。
+
+#### 10.5.1 当前问题与重构目标
+
+当前 `joints/resume.py::read_resume()` 同时识别两个阶段，却位于 joints 私有目录；`utils/checkpoint.py` 同时拥有 RNG/CPU 状态工具与 skins 专用模型构造、保存和加载逻辑。joints 导入该工具模块时会间接导入 skins 模型，公共工具与阶段实现的依赖边界不清晰。
+
+当前 `DualRep-joints-stage1` 与 `DualRep-skins` 混用了表示名称和阶段编号。它们首先是已写入文件的格式标识，不宜直接当作入口控制流中的阶段名称。重构目标是统一阶段识别、公共状态处理和保存/恢复契约，同时完整保留两阶段不同的状态内容、调用边界与恢复顺序。
+
+本文的 resume 指完整训练状态恢复；完整训练流程中的阶段一到阶段二交接，以及其他 skins 实验读取冻结 joints 归档，均属于阶段结果使用，由归档与轨迹读取模块管理，不并入恢复类。归档写入、已有归档处理、阶段二输入验证和读取的命名细则见第 10.6 节。仅加载模型用于评估也需要与恢复 optimizer、训练游标和 RNG 的续训操作区分。
+
+#### 10.5.2 目录、文件与类命名
+
+建议将代码目录命名为 `DualRep/training_resume/`，显式表达训练恢复职责。`checkpoints/` 继续用于 `<run>/stage1/checkpoints/`、`<run>/stage2/checkpoints/` 等产物目录。具体实现文件与类名均保留 `resume`，避免单独使用 `joints.py/skins.py` 被理解成模型定义。
+
+```text
+DualRep/
+  training_resume/
+    __init__.py                 # 轻量包入口，不提前导入两阶段实现
+    base.py                     # TrainingResume 抽象基类
+    dispatch.py                 # ResumeInfo、格式到阶段映射、read_resume、create_training_resume
+    state_utils.py              # cpu_state、capture_rng、restore_rng
+    joint_resume.py             # JointTrainingResume：stage1 / joints
+    skin_resume.py              # SkinTrainingResume：stage2 / skins
+```
+
+| 对象 | 建议命名 | 含义与边界 |
+| --- | --- | --- |
+| 公共基类 | `TrainingResume` | 统一训练状态保存、读取与校验契约；不定义模型或训练算法 |
+| 第一阶段子类 | `JointTrainingResume` | joints 帧内、帧间状态及已完成结果前缀管理 |
+| 第二阶段子类 | `SkinTrainingResume` | skins 模型重建、状态保存与完整续训管理 |
+| 阶段标识 | `stage1` / `stage2` | 与现有 CLI、输出目录一致；`all/prepare` 是执行模式，不是检查点所属阶段 |
+| 表示名称 | `joints` / `skins` | 用于说明模型职责，不额外构造另一套阶段编码 |
+| 入口变量 | `resume_stage` | 识别出的训练阶段；未指定恢复时为 `None` |
+| 格式与版本 | `checkpoint_format` / `schema_version` | 代码层名称；磁盘现有 `format/version` 字段保持原样 |
+| 识别结果 | `ResumeInfo` | 只含 stage、checkpoint_format、schema_version 等元数据，不长期持有模型张量 |
+
+`JointTrainingResume`、`SkinTrainingResume` 使用与现有 `JointSequence/SkinSystem` 相近的单数类型命名；文件与变量使用 snake_case。公共读取仍可叫 `read_resume()`，但从通用调度模块导入；推荐返回 `(ResumeInfo, payload)`，将识别结果与完整状态分开。原来的 `resume_format` 预览字段可以保留，另补 `resume_stage`，不要把原字段静默改成另一种含义。
+
+#### 10.5.3 基类与子类的职责
+
+采用一层抽象基类和两个具体子类。基类承载确实共用的检查与保存流程，阶段状态通过子类实现；不为统一接口引入大量不适用参数或空实现。
+
+| 层次 | 负责内容 | 具体约束 |
+| --- | --- | --- |
+| `dispatch.py` | CPU 读取、dict/format/version 检查、格式映射、按 stage 惰性选择子类 | 读取阶段不构造模型、不加载 renderer、不初始化 CUDA；结构可读不代表满足完整续训条件 |
+| `TrainingResume` | 公共阶段/版本核对、保存模板、阶段状态校验及恢复的抽象契约 | 复用现有 `atomic_torch()`；不在基类中统一恢复 RNG，不接管训练循环 |
+| `state_utils.py` | CPU 状态副本与 RNG 捕获/恢复等无阶段语义的函数 | 不导入 joints/skins 模型；不强制把纯函数变成基类方法 |
+| `JointTrainingResume` | GaussianModel/Adam、增密统计、图/warp、相机栈、帧与迭代游标、已完成 PLY、签名校验 | 保留当前帧内/帧完成边界及分支复制规则；不引入第二阶段的 scheduler 假设 |
+| `SkinTrainingResume` | 位置策略及时间/外观模型重建、optimizer/scheduler、step、来源与训练签名、RNG | 保留先构造参数组、后加载优化器状态、最后在正确位置恢复 RNG 的顺序 |
+
+建议最小契约为：基类提供 `save(path, context)` 与公共头部校验；子类实现 `capture_state(context)`、`validate_state(payload, context)`、`restore_state(payload, context)`。`save()` 在训练器确认的安全边界调用子类捕获状态，生成 detach 后的 CPU 快照，再原子写入。`context` 表示各阶段明确声明的运行上下文类型，具体字段在实施时随调用点确定；不要求两阶段传入相同模型或填充大量 `None`，也不做任意 `**kwargs` 参数转发。
+
+`restore_state()` 的含义是恢复调用边界允许恢复的状态，不承诺一次调用恢复全部对象。第一阶段继续保留 `skip_frame/restore_context/begin_frame/after_iteration/complete_frame` 等阶段生命周期方法；第二阶段可区分模型重建与训练状态恢复。基类不强迫两阶段采用同一生命周期。子类需要的模型依赖在选中阶段后加载，`dispatch.py` 不依赖阶段私有结构。
+
+评估入口继续支持仅重建 skins 模型；可由 `SkinTrainingResume.load_model()` 提供，不要求存在 optimizer/scheduler，也不恢复全局 RNG。完整续训入口必须额外校验训练状态是否齐全。二者共享模型重建代码，但保留不同的校验要求，避免重构破坏 `DualRep.evaluate`。
+
+#### 10.5.4 入口调度、恢复顺序与依赖方向
+
+`train.py` 读取 `ResumeInfo.stage` 后，只做 CLI 冲突检查、阶段开关计算及恢复路径分发。`read_resume()` 校验文件格式；各阶段恢复器再校验算法、数据、完整状态和来源，不把这两层检查混为一谈。
+
+| 指定恢复来源 | `--stage all` | `--stage stage1` | `--stage stage2` | `--stage prepare` |
+| --- | --- | --- | --- | --- |
+| 未指定 `--resume` | 正常执行两阶段 | 正常执行第一阶段 | 从已有 joints 归档启动第二阶段 | 按现有导入规则准备归档 |
+| joints / stage1 checkpoint | 恢复第一阶段，完成归档后新建第二阶段训练 | 恢复第一阶段 | 拒绝阶段冲突 | 拒绝 |
+| skins / stage2 checkpoint | 跳过第一阶段并恢复第二阶段 | 拒绝阶段冲突 | 恢复第二阶段 | 拒绝 |
+
+第二阶段恢复仍依赖匹配的冻结 joints 归档；识别出 stage2 不等于检查点能替代该归档。第一阶段完成后新建第二阶段时，不把第一阶段恢复路径继续传给 skins。
+
+依赖方向保持：`train -> training_resume.dispatch`；各阶段 runner/trainer 按需使用对应子类；`JointTrainingResume/SkinTrainingResume -> TrainingResume + state_utils + 各自模型依赖`。基础设施不反向导入训练入口或启动训练循环，原 DuoGS 源码不导入新恢复模块。
+
+RNG 恢复由子类与训练器在原有生命周期位置协作完成：第一阶段帧内恢复在当前 Scene/模型构造后恢复相机栈及 RNG；帧完成恢复在下一帧 Scene 构造前恢复 RNG。第二阶段完成模型、优化器、scheduler 及可选 LPIPS 等构造后才恢复 RNG。不能用基类的一次自动恢复替代这些不同时间点。
+
+`train.py` 仅识别阶段后及时释放完整 payload，避免与后续阶段加载同时持有两份大快照。第一阶段存在父进程与训练子进程，允许分别读取；本次不以跨进程共享 payload 或通用缓存扩大重构范围。
+
+#### 10.5.5 旧检查点、代码签名与迁移边界
+
+第一轮重构保留磁盘 `format/version` 和状态字段，以公共映射消除入口命名不一致：
+
+| 现有 format | 现有 version | 规范化 stage |
+| --- | --- | --- |
+| `DualRep-joints-stage1` | `1` | `stage1` |
+| `DualRep-skins` | `1` | `stage2` |
+
+新代码的类名、文件名和阶段名无需与磁盘标识同时改名。若未来统一磁盘格式，另行设计显式 schema 升级与转换器；本次不通过编辑用户 checkpoint 或仅替换字符串来宣称完成迁移。未知格式/版本、旧模型 tuple、缺失完整训练状态仍应给出明确错误。
+
+必须单独处理阶段一源码签名：`baseline_code_signature()` 目前覆盖 `joints/resume.py`、`joints/stage1.py`、训练副本及共享依赖。移动类、修改导入或调整签名覆盖集合会改变结果；保留格式字段甚至保留旧导入 shim，都不能自动保证旧检查点可恢复。
+
+实施前记录实际工作区的签名输入、源码快照与 hash，并确认需要支持的旧检查点来源。迁移后的签名必须覆盖新的恢复实现及相关公共代码，不能继续只对空壳文件计算 hash。只有具有可核对源码依据、完成状态与恢复行为等价检查的旧签名，才能通过明确的兼容映射或转换路径接受；没有依据的历史版本继续拒绝并说明需要原代码环境，不自动加入任意兼容名单，也不以“只是重构”为由放宽检查。其他数据/参数/PyTorch/来源检查继续执行。
+
+当前 `joints/resume.py::JointCheckpoint`、`read_resume()` 与 `utils/checkpoint.py` 的公共函数有 runner、wrapper、评估和检查代码调用。实施时逐一迁移；如保留过渡导入，只做显式转发并记录用途，不复制两套实现。旧路径是否保留与旧检查点是否兼容是两件独立的事。
+
+#### 10.5.6 后续实施顺序与验收
+
+1. 保存实施前相关源码、真实 diff 和阶段一签名基线；核对已有用户修改、调用者及需要保留的 checkpoint 来源。
+2. 建立 `training_resume` 包、阶段/格式映射与无模型依赖的状态工具；引入最小基类，保持 CPU 识别与阶段惰性导入。
+3. 迁移第一阶段控制器与第二阶段保存/重建逻辑，保留各自生命周期；接入 runner、wrapper、trainer、evaluate 和现有检查入口。
+4. 将 `train.py` 中格式字符串分支改为 `resume_stage`，保持上表的执行语义、CLI 参数及输出目录。
+5. 同步签名覆盖与可证明的兼容策略；更新实现文档、模块导读、调用图和对应的新 `V1-Cxxx`，本次文档记录使用 `V1-D007`，不提前消耗代码变更编号。
+
+验收使用静态检查与小规模 CPU 合成状态，不启动训练或执行 `optimizer.step()`：
+
+- 基类不可直接实例化，两个子类满足保存/校验/恢复契约；无关阶段缺席时，公共识别及另一阶段的导入不受影响。
+- 两种旧格式可识别，未知格式/版本、阶段冲突、缺失续训状态可诊断；覆盖上表的 CLI 调度与 dry-run 输出。
+- 合成状态往返保留模型形状、optimizer/scheduler 状态、RNG、相机栈、游标与冻结来源；覆盖第一阶段帧内、末迭代仅提交和帧间恢复，以及第二阶段构造后恢复 RNG 的顺序。
+- 保留完成 PLY 校验、分支复制、归档续接、原子保存失败保护、配置/数据/源码签名拒绝规则；检查兼容映射只接受有依据的旧源码组合。
+- 评估可仅加载模型而不恢复全局 RNG；检查入口、导出及现有恢复相关回归检查通过。真实 CUDA 恢复、训练收敛及质量验证继续由用户手动完成。
+
+本次验证只覆盖方案文档的结构、引用与变更范围；以上代码验收尚未执行，不沿用历史测试数量作为重构结果。
+
+<a id="stage-handoff-design"></a>
+
+### 10.6 训练恢复与两阶段结果交接的语义和命名（2026-11-09，待实施）
+
+本节补充第 10.5 节：用户要求把训练中断恢复与正常训练中阶段二使用阶段一结果明确区分，并进一步区分阶段一归档产出、已有归档处理、阶段二验证及读取。以下为设计目标，尚未重命名实际模块或参数；本次记录为 `V1-D008`。
+
+#### 10.6.1 术语与对象边界
+
+正常 `all` 流程中的阶段交接不称为 resume：阶段一完成跟踪后，将模型输出固化为冻结 joints 轨迹；阶段二以该轨迹为输入，初始化新的 skins 模型并开始训练。这里使用的是阶段一的轨迹结果和必要属性，不是把第一阶段的可训练模型、Adam 或训练游标恢复成第二阶段模型。显式指定已有归档开展另一组 skins 实验，使用同一数据契约。
+
+| 行为 | 中文表述 | 代码用词 | 状态边界 |
+| --- | --- | --- | --- |
+| 从 checkpoint 继续原阶段训练 | 训练中断恢复、恢复训练 | `resume`、`resume_checkpoint`、`restore_training_state` | 恢复模型、优化器、进度、采样/RNG 及阶段私有上下文 |
+| 将完成的 joints PLY 转为冻结轨迹产物 | 阶段一轨迹归档 | `build_joint_archive`、`joints_archive` | 校验源结果，写入帧分片和最终索引；不代表可恢复训练的 checkpoint |
+| 处理已经存在的归档目标 | 归档复用或未完成归档重建 | `existing_archive_policy`、`reuse_or_rebuild` | 按归档完整性与来源匹配决定行为，不恢复训练模型 |
+| 检查归档自身是否完整、未变化 | 归档完整性验证 | `verify_integrity` | schema、索引、分片与校验值；属于数据层职责 |
+| 检查轨迹是否适用于本次 skins 训练 | 阶段二输入验证 | `validate_joint_input` | 帧范围、FPS/时间约定、身份及所需属性等输入契约 |
+| 按需读取冻结轨迹以驱动 skins | 冻结轨迹加载与使用 | `load_joint_trajectory`、`joint_trajectory` | 有限 CPU 缓存与按帧访问，不启动第一阶段优化 |
+
+`resume` 仅用于训练中断恢复；`reuse` 仅用于使用已存在且通过验证的产物；`archive/build` 表示产物构建；`validate/verify` 表示检查；`load` 表示数据读取。文档不再用“训练复用”泛指恢复训练。使用既有轨迹不需要额外的 `reuse=True` 开关，来源路径和阶段选择已经表达意图。
+
+#### 10.6.2 目标模块和接口命名
+
+阶段交接的数据模块留在 `joints/`，不继承 `TrainingResume`，不为归档与读取另建恢复子类。建议以明确文件名区分产物写入与运行期轨迹读取；阶段二特有的输入要求由 skins 侧管理：
+
+```text
+DualRep/
+  training_resume/              # 第 10.5 节：仅管理训练中断恢复
+  joints/
+    joint_archive.py            # build_joint_archive、已有归档处理与源 PLY 匹配
+    joint_trajectory.py         # FrozenJointTrajectory、load_joint_trajectory
+  skins/
+    joint_input.py              # validate_joint_input：阶段二输入契约
+    trainer.py                 # 使用已验证的 joint_trajectory；独立接收 resume_checkpoint
+```
+
+`FrozenJointTrajectory` 表达不可训练的轨迹读取对象，不是第一阶段模型或归档写入器。它继续拥有有界 CPU 缓存、按帧访问、参考图及间距的惰性构造能力；`verify_integrity()` 属于其数据完整性接口。`validate_joint_input(joint_trajectory, data_config)` 先调用归档完整性验证，再检查阶段二所需的数据契约，不写归档、不启动训练、不改变 RNG。
+
+`load_joint_trajectory()` 负责打开索引和建立读取对象，不能只因加载成功就宣称全归档通过验证；阶段二在模型初始化或 checkpoint 恢复前显式完成输入验证。归档写入模块也可以使用该读取对象验证已提交归档，但不导入 skins 的输入规则，保持依赖方向清晰。
+
+| 当前名称或位置 | 目标名称或位置 | 迁移含义 |
+| --- | --- | --- |
+| `joints/storage.py::archive_joint_plys()` | `joints/joint_archive.py::build_joint_archive()` | 明确从源 PLY 构建并提交轨迹产物 |
+| 归档函数中的 `resume` 布尔值 | `existing_archive_policy` | 明确目标已存在时的处理策略，解除与训练恢复的语义混用 |
+| `joints/sequence.py::JointSequence` | `joints/joint_trajectory.py::FrozenJointTrajectory` | 明确冻结轨迹读取对象，保留已有行为与缓存约束 |
+| `JointSequence.verify()` | `FrozenJointTrajectory.verify_integrity()` | 明确数据完整性检查，区别于训练参数和来源匹配 |
+| trainer 内分散的轨迹输入检查 | `skins/joint_input.py::validate_joint_input()` | 汇集阶段二输入要求，不把数据集图像检查或 checkpoint 配置检查混入其中 |
+| `archive`、作为冻结输入的 `sequence` | `joints_archive`、`joint_trajectory` | 分别表示磁盘归档路径与运行期读取对象 |
+| 训练函数/runner 中的恢复路径 `resume` | `resume_checkpoint` | 明确恢复状态的来源；CLI 仍保留 `--resume` |
+| `joint_resume` | `joint_resume_checkpoint` | 与 `skin_resume_checkpoint` 对称，仅表示各阶段恢复路径 |
+
+CLI 保留 `--joints` 与 `--resume`，可通过 argparse 的 `dest` 分别映射为 `joints_archive`、`resume_checkpoint`，不要求用户修改已有命令。日志和帮助文字分别描述“冻结 joints 轨迹输入”与“完整训练状态恢复”。`prepare` 继续表示从已有跟踪 PLY 构建归档，`motion_folder` 可在内部局部变量中解释为 `joint_ply_directory`；不借此次整理批量重命名原 baseline 的兼容参数。
+
+第 10.5 节对 `TrainingResume` 的最小恢复契约仍然有效；本节的 `restore_training_state` 是训练恢复职责的用词，是否将原 `restore_state()` 进一步细化命名应随各阶段调用边界确定，不与数据加载接口混用。
+
+#### 10.6.3 归档创建、复用与重建策略
+
+当前 `archive_joint_plys(..., resume=True)` 同时覆盖两条路径：有完整 `index.json` 时验证并复用；没有提交索引时从源 PLY 重新构建分片。后者不是已经实现的按分片断点续写，不能仅改名为 `resume_archive` 或宣称跳过了此前完成的分片。
+
+目标接口使用显式的 `existing_archive_policy`，第一轮只需两种策略：
+
+| 策略 | 目标不存在或为空 | 已存在完整索引 | 已有部分文件但未提交索引 |
+| --- | --- | --- | --- |
+| `error`（默认） | 构建归档 | 拒绝覆盖 | 拒绝覆盖 |
+| `reuse_or_rebuild` | 构建归档 | 完整性、帧/FPS/图设置及源 PLY 校验值全部匹配后复用，否则报错 | 从完整源 PLY 重新构建所属分片，成功后提交索引 |
+
+重建继续要求全部源帧可用，保留固定身份、冻结属性和有限 CPU 内存约束。只有本归档拥有的目标分片可以重写；无法识别的已有文件应报错，不按“恢复”名义递归清理目录。完整归档匹配失败不自动降级为重建，不替换成另一条轨迹；最终索引仍须在全部分片完成后原子提交。
+
+训练恢复状态与归档策略分开传递。为保持原行为，调度器可以在明确恢复 stage1 时选择 `reuse_or_rebuild`，正常新建归档选择 `error`；归档函数自身不读取训练 checkpoint，也不判断是否恢复训练。此处定义内部策略，不新增必须由用户填写的 CLI 开关。
+
+#### 10.6.4 阶段二验证与 checkpoint 来源匹配
+
+阶段二存在三项不同检查，命名与所有权需要分开：
+
+1. **归档完整性：** `FrozenJointTrajectory.verify_integrity()` 核对索引与分片的完整性；按帧加载继续执行张量、身份与数量等数据校验，不能因入口验证而删除这些保护。
+2. **训练输入适用性：** `validate_joint_input()` 核对本次帧列表、FPS/时间和所需轨迹属性等；新 skins 训练和恢复 skins 训练都必须执行。图像及相机数据检查仍由数据集层负责。
+3. **恢复来源一致性：** 仅恢复 skins 时，由 `SkinTrainingResume` 检查 checkpoint 中的 `source_index_hash` 与当前轨迹索引是否一致，并执行原有训练配置、策略版本及状态完整性校验。
+
+第二项通过不等于第三项通过：同样帧数/FPS 的不同 joints 结果，不能用于恢复原 skins 训练。全新训练从初始 step 建立新的模型、optimizer 和随机状态；恢复训练继续加载已保存的这些状态。二者可以使用同一条冻结轨迹，但生命周期不同。
+
+#### 10.6.5 调用流程与典型组合
+
+```text
+正常 all：
+  训练 joints -> build_joint_archive -> load_joint_trajectory
+             -> validate_joint_input -> 初始化并训练新的 skins
+
+已有 joints 结果上的新实验：
+  --stage stage2 --joints <archive>
+  load_joint_trajectory -> validate_joint_input -> 初始化并训练新的 skins
+
+恢复 stage1：
+  --resume <stage1_checkpoint>
+  JointTrainingResume -> 完成 joints -> build_joint_archive（reuse_or_rebuild）
+  若选择 all，再验证轨迹并启动新的 skins 训练
+
+恢复 stage2：
+  --stage stage2 --joints <archive> --resume <stage2_checkpoint>
+  load_joint_trajectory -> validate_joint_input
+  -> SkinTrainingResume 校验来源并恢复训练状态 -> 继续 skins 训练
+```
+
+示意接口为 `train_skins(config, joint_trajectory, run, resume_checkpoint=None)`：`joint_trajectory` 始终是冻结输入，`resume_checkpoint` 可选且只表示阶段二完整状态。同一 run 内可以使用默认的 `stage1/joints` 路径，外部实验可以通过 `--joints` 指定来源；不要求为了使用轨迹同时提供 checkpoint。恢复 stage2 也不自动启动 stage1 或重建归档，输入缺失或不匹配时明确报错。实际命令仍需保留原有 config、数据、输出等必要参数，上述仅展示相关选项。
+
+#### 10.6.6 兼容、实施与验收补充
+
+本节实施时与第 10.5 节联动更新调用者、导入、日志、帮助和检查代码，保留阶段调度语义、磁盘布局、归档 `format/version`、checkpoint 字段和 `source_index_hash` 的计算方式。单纯命名整理不得重写已有归档索引：索引字节变化会影响 skins checkpoint 的来源校验。旧导入或参数如需过渡兼容，使用明确转发并标注映射，不能把旧归档 `resume` 继续当作训练恢复参数向下传递。
+
+静态检查与 CPU 合成验收补充：新 `all` 交接无需 checkpoint；同一归档可支持多次新的 skins 初始化；stage2 恢复同时要求归档和匹配 checkpoint；缺失/损坏归档、输入配置不匹配、checkpoint 来源不匹配分别诊断；两种归档策略及完整/未提交状态分支符合上表；正常输入验证不恢复 RNG、不写归档；原子提交失败保护、缓存上限、模型冻结及原 CLI 命令保持有效。源码签名兼容继续遵循第 10.5.5 节，不因改名自动放行。
+
+此次只检查文档结构、引用和差异，上述接口、重构和验收均待实施；不运行训练，不沿用历史测试结果作为本次证据。
 
 ## 11. 输出、恢复和渲染
 
@@ -596,6 +822,8 @@ A 作为最小、可解释的第一轮方案；B 优先用于检验“附近 joi
 - [x] 显存优先于训练速度，逐帧/视角读取，轨迹和映射按需缓存。
 - [x] 助手后续只做必要逻辑检查，不跑训练；真实数据、训练和效果实验由用户手动完成。
 - [x] 几何/轨迹准确性与无真值诊断分开评估。
+- [x] 训练恢复采用通用基础设施与阶段专用实现分离的方向；基类、子类、命名及兼容细则见第 10.5 节，具体方案待后续实施。
+- [x] 训练中断恢复与阶段结果使用分别命名；阶段一归档、已有归档处理和阶段二验证/读取的职责细则见第 10.6 节，尚未实施代码迁移。
 - [x] 当前交付只更新本方案文档，不修改代码。
 
 ### 实施时采用的初始建议
