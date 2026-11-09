@@ -130,7 +130,15 @@ Write-Output "Logs: $logDir"
 
 ### 3.3 查看进度和进程
 
-最基本示例在项目根目录查看日志：
+以下示例使用第 3.1 节项目根目录下的日志。独立日志目录或模型输出目录中的日志，需替换为对应路径。关闭启动终端后，重新打开 PowerShell 并切换到项目目录，即可继续读取日志。
+
+读取标准输出日志的最后 50 行，命令执行完即返回。
+
+```powershell
+Get-Content -LiteralPath .\train.out.log -Tail 50
+```
+
+增加 `-Wait` 可持续跟踪后续追加的内容。
 
 ```powershell
 Get-Content .\train.out.log -Tail 50 -Wait
@@ -144,13 +152,28 @@ Get-Content .\train.err.log -Tail 50 -Wait
 
 在查看日志的终端按 `Ctrl + C` 只结束日志跟踪。若使用独立日志模板，将路径换成打印出的日志目录。
 
-用启动时返回的 PID 查询进程，下面的 `12345` 需要替换为实际值：
+读取完整日志时使用 `Get-Content -LiteralPath .\train.out.log`。日志较大时可用 `Get-Content -LiteralPath .\train.out.log | more` 分页查看，按空格翻页，按 `Q` 退出。进度条和故障栈可能位于 `train.err.log`，两个日志都应查看。
+
+可查询日志大小及最后修改时间，结合训练进度判断是否仍在产生日志。
+
+```powershell
+Get-Item -LiteralPath .\train.out.log, .\train.err.log |
+    Select-Object Name, Length, LastWriteTime
+```
+
+用启动时返回的 PID 查询进程，下面的 `12345` 需要替换为实际值。
 
 ```powershell
 Get-Process -Id 12345
 ```
 
 查询不到进程说明该 PID 当前不存在；存在也不等于训练正常推进，需结合日志和 GPU 使用情况判断。
+
+如果希望 PID 不存在时直接返回空结果，可以执行以下命令。
+
+```powershell
+Get-Process -Id 12345 -ErrorAction SilentlyContinue
+```
 
 ### 3.4 停止任务
 
@@ -161,6 +184,107 @@ Stop-Process -Id 12345
 ```
 
 此操作不保证触发 Python 清理逻辑或保存最新检查点。如果训练入口还启动了子进程，需要一并确认相关进程是否退出。
+
+PowerShell 的 `kill` 是 `Stop-Process` 的别名，也可使用下面的写法。
+
+```powershell
+kill 12345
+```
+
+如需强制结束目标及其子进程，可以在 PowerShell 或 CMD 中执行以下命令。
+
+```powershell
+taskkill /PID 12345 /T /F
+```
+
+`/PID` 指定目标进程，`/T` 包含子进程，`/F` 强制终止。虚拟环境解释器或训练包装入口可能先创建启动器，再启动实际计算进程。应结合下一节的父子 PID 和命令行确认目标，再决定结束单个进程还是整个进程树。
+
+### 3.5 关闭终端后找回训练进程
+
+重新打开 PowerShell，列出 Python 进程的 PID、父进程 PID、启动时间和完整命令行。
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+    Select-Object ProcessId, ParentProcessId, CreationDate, ExecutablePath, CommandLine |
+    Format-List
+```
+
+查找 `CommandLine` 中的训练入口、数据集路径和模型输出目录，以区分多个训练任务。例如，同为 `train.py` 的任务可以通过 `-m ./output/run_001` 与其他输出目录区分。使用 `pythonw.exe`、`uv.exe` 或其他启动器的项目，可相应调整名称过滤条件。
+
+也可以在 Python 进程中按特定输出路径筛选，下面的字符串按实际命令行替换。
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+    Where-Object { $_.CommandLine -like '*output/run_001*' } |
+    Select-Object ProcessId, ParentProcessId, CreationDate, CommandLine |
+    Format-List
+```
+
+路径的斜杠形式应与实际命令行一致。筛选结果为空时，可先查看完整列表。确认目标后，将 `ProcessId` 用于第 3.4 节的停止命令。
+
+`ParentProcessId` 可用于关联启动器与计算子进程，需结合命令行和启动时间核对。启动器已经退出时，应查询仍在运行的实际计算进程。
+
+图形界面中也可按 `Ctrl + Shift + Esc` 打开任务管理器，在“详细信息”页右键列标题，选择显示“PID”和“命令行”，再按入口和路径识别目标任务。其他用户的进程可能需要管理员权限才能读取完整信息或终止。
+
+### 3.6 保存 PID 并在之后核对
+
+第 3.2 节模板已经把启动时返回的 PID 保存到日志目录的 `train.pid`。重新打开终端后，将文件路径替换为实际运行目录，即可读取并查询对应进程。
+
+```powershell
+$pidFile = "E:\projects\My Project\logs\20261109-150000\train.pid"
+$trainingPid = [int](Get-Content -LiteralPath $pidFile)
+
+Get-CimInstance Win32_Process -Filter "ProcessId = $trainingPid" |
+    Select-Object ProcessId, ParentProcessId, CreationDate, ExecutablePath, CommandLine |
+    Format-List
+```
+
+PID 文件会在进程退出后继续保留，Windows 后续可能将同一 PID 分配给其他进程。终止任务前需核对当前命令行、启动时间和目标运行目录。启动器与实际计算进程的 PID 可能不同，可按第 3.5 节重新查找。
+
+进程退出后，再结合日志末尾判断是否正常完成。若日志停滞且缺少完成信息，可按第 6 节检查崩溃栈，并在 Windows 事件查看器的“Windows 日志 → 应用程序”中查看相近时间的错误记录。
+
+### 3.7 将标准输出和标准错误合并到同一个日志
+
+如果希望训练信息、进度条、异常和 `faulthandler` 故障栈集中保存在一个文件中，可以让 `cmd.exe` 解释重定向表达式，再通过 `Start-Process` 隐藏启动该命令。
+
+```powershell
+Set-Location "E:\projects\MyProject"
+New-Item -ItemType Directory -Path .\log -Force | Out-Null
+
+$mergedOptions = @{
+    FilePath = $env:ComSpec
+    WorkingDirectory = (Get-Location).Path
+    ArgumentList = '/d /s /c "".venv\Scripts\python.exe" -X faulthandler -u train.py -s "./data/example scene" -m "./output/run_debug_001" > ".\log\train.log" 2>&1"'
+    WindowStyle = "Hidden"
+    PassThru = $true
+}
+
+$trainingProcess = Start-Process @mergedOptions
+$trainingProcess.Id | Set-Content -LiteralPath .\log\train.pid
+```
+
+| 设置 | 含义 |
+| --- | --- |
+| `$env:ComSpec` | 使用 Windows 的 `cmd.exe` 执行带重定向的命令 |
+| `/d` | 禁用 CMD 的 AutoRun 命令，减少启动环境中的额外命令影响 |
+| `/s /c "..."` | 按 CMD 的引号规则处理命令字符串，执行后退出 |
+| `> ".\log\train.log"` | 将标准输出写入单个日志，覆盖已有内容 |
+| `2>&1` | 将标准错误合并到前面已重定向的标准输出 |
+| `-X faulthandler -u` | 启用崩溃栈记录，并及时输出 Python 日志 |
+
+此模板通过 CMD 的 `> ... 2>&1` 完成合并。`Start-Process` 的 `-RedirectStandardOutput` 和 `-RedirectStandardError` 要求使用不同文件，因此合并模板省略这两个参数。将重定向表达式交给 CMD 解析，需保留 `> 文件名 2>&1` 的顺序。
+
+`ArgumentList` 的 PowerShell 字符串由单引号包围，CMD 命令部分由额外的一对双引号包围，其中解释器、数据和日志路径各自保留双引号，以支持路径中的空格。
+
+如需追加到现有日志，将 `> ".\log\train.log"` 改为 `>> ".\log\train.log"`。每次运行使用独立日志名，可以区分多次训练记录。训练程序显式写入的其他文件仍由程序自身管理。
+
+启动后查看合并日志可执行以下命令。
+
+```powershell
+Get-Content -LiteralPath .\log\train.log -Tail 100 -Wait
+```
+
+该模板返回并保存的是 CMD 包装进程的 PID。查找实际 Python 进程可使用第 3.5 节的命令，结束整个任务可使用第 3.4 节的 `taskkill /PID 进程号 /T /F`。在日志查看终端按 `Ctrl + C` 结束跟踪后，后台任务继续运行。
 
 ## 4. CMD：新建最小化窗口运行
 
@@ -214,6 +338,18 @@ CMD 中可一次性读取日志：
 type train.log
 ```
 
+日志较大时可分页查看，按空格翻页，按 `Q` 退出。
+
+```cmd
+more train.log
+```
+
+仅查看最后 100 行可调用 PowerShell。
+
+```cmd
+powershell -NoProfile -Command "Get-Content -LiteralPath 'train.log' -Tail 100"
+```
+
 实时跟踪可调用 PowerShell，按 `Ctrl + C` 结束查看：
 
 ```cmd
@@ -224,6 +360,12 @@ powershell -NoProfile -Command "Get-Content -LiteralPath 'train.log' -Tail 50 -W
 
 ```cmd
 powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"name = 'python.exe'\" | Select-Object ProcessId, ParentProcessId, CommandLine | Format-List"
+```
+
+关闭启动终端后，也可以在新开的 CMD 中执行上述查询。已知 PID 时可查询其是否仍存在。
+
+```cmd
+tasklist /FI "PID eq 12345"
 ```
 
 确认 PID 后，如需强制终止该训练及其子进程：
@@ -241,3 +383,75 @@ taskkill /PID 12345 /T /F
 示例均表示启动一次训练。是否从历史状态恢复，取决于程序是否提供恢复入口以及保存了哪些状态；仅使用原输出目录或改变起始帧，不能据此认定为恢复训练。完整续训通常涉及模型、优化器、学习率调度、当前步数和随机数状态；部分程序只支持从已完成帧重新开始。
 
 这些方法适用于本机交互登录后的后台执行。如果需要重启后自动启动、用户未登录时运行，应另行配置任务计划程序或服务，并结合程序自身的检查点恢复机制。Linux 的 `nohup`、`tmux` 同样不能让进程跨系统重启继续执行。
+
+## 6. 为后台任务开启 Python 崩溃栈记录
+
+### 6.1 参数含义与位置
+
+Python 内置的 `faulthandler` 支持在严重故障发生时尝试输出 Python 线程调用栈，Windows 下也会安装相应的异常处理器。通过解释器参数 `-X faulthandler` 可以在程序启动时启用，默认输出到标准错误流。使用本文的日志重定向后，相关信息进入 `train.err.log`。[Python 3.12 faulthandler 文档](https://docs.python.org/3.12/library/faulthandler.html)
+
+```text
+python.exe -X faulthandler -u train.py [训练参数]
+python.exe -X faulthandler -u -m package.train [训练参数]
+```
+
+| 参数 | 用途 |
+| --- | --- |
+| `-X faulthandler` | 开启严重故障时的 Python 调用栈记录 |
+| `-u` | 让标准输出和标准错误及时写入日志 |
+| `train.py` 或 `-m package.train` | 指定脚本或模块入口 |
+| 入口后面的参数 | 由训练程序解析的数据、模型输出、迭代数等选项 |
+
+`-X faulthandler` 和 `-u` 都放在脚本或模块入口之前，由 Python 解释器解析。
+
+### 6.2 PowerShell 后台启动
+
+```powershell
+Set-Location "E:\projects\MyProject"
+New-Item -ItemType Directory -Path .\log -Force | Out-Null
+
+Start-Process .\.venv\Scripts\python.exe -ArgumentList '-X faulthandler -u train.py -s ./data/example -m ./output/run_debug_001' -WindowStyle Hidden -RedirectStandardOutput ./log/train.debug.out.log -RedirectStandardError ./log/train.debug.err.log -PassThru
+```
+
+若使用第 3.2 节的哈希表模板，将 `ArgumentList` 改成包含 `-X faulthandler -u` 的参数字符串即可。为每次定位运行选择独立日志和模型输出目录，以保留前一次运行的现场。
+
+查看错误日志末尾和后续新增内容可执行以下命令。
+
+```powershell
+Get-Content .\log\train.debug.err.log -Tail 100 -Wait
+```
+
+### 6.3 CMD 后台启动
+
+```cmd
+cd /d E:\projects\MyProject
+start "Training Debug" /min cmd /c ".venv\Scripts\python.exe -X faulthandler -u train.py -s ./data/example -m ./output/run_debug_001 > train.debug.log 2>&1"
+```
+
+此示例将两个输出流合并到 `train.debug.log`，崩溃栈也写入该文件。
+
+### 6.4 使用环境变量覆盖 Python 子进程
+
+训练入口还会创建 Python 子进程时，可在启动前设置 `PYTHONFAULTHANDLER=1`。默认继承环境的 Python 子进程也能启用该功能，适合由包装入口启动实际训练的项目。显式清理环境或使用 `-E`、`-I` 忽略 Python 环境变量的子进程需要单独配置。
+
+PowerShell 中先执行设置，再执行后台启动命令。
+
+```powershell
+$env:PYTHONFAULTHANDLER = "1"
+```
+
+CMD 中先执行以下命令。
+
+```cmd
+set PYTHONFAULTHANDLER=1
+```
+
+这些设置作用于当前终端及后续继承环境的进程。结束使用后，PowerShell 可执行 `Remove-Item Env:\PYTHONFAULTHANDLER`，CMD 可执行 `set PYTHONFAULTHANDLER=`，关闭终端也会结束该终端的临时设置。已启动进程保留其启动时获得的环境。
+
+### 6.5 如何解读记录
+
+严重故障发生后，日志可能出现 `Windows fatal exception: access violation` 或 `Fatal Python error`，随后给出线程、文件名、函数名和行号。最近的调用显示在前面。将最后训练日志、崩溃栈和 Windows 事件查看器中同一时刻的 Application Error、Windows Error Reporting 记录结合起来，可以缩小触发位置。[故障栈格式说明](https://docs.python.org/3.12/library/faulthandler.html)
+
+Python 3.12 的这类记录提供 Python 调用栈。涉及 C++/CUDA 扩展时，进一步定位原生函数可能需要 Windows 崩溃转储和调试器。内存提前被破坏、GPU 异步执行等情况也会使栈中位置与最初出错位置不同。
+
+`faulthandler` 用于收集诊断信息，训练恢复仍依赖检查点。系统关机、进程被强制结束或其他导致处理器无法执行的情况，可能无法留下故障栈。新添加的启动参数从下一次启动起生效，历史崩溃可利用已保存日志和系统报告继续分析。
