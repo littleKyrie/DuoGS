@@ -1,0 +1,25 @@
+{
+  "strategy_id": "local_anchor",
+  "schema_version": 1,
+  "owned_paths": [
+    "DualRep_Dual/skins/positions/local_anchor/",
+    "DualRep_Dual/configs/local_anchor.yaml",
+    "DualRep_Dual/configs/fixed_neighbors.yaml",
+    "DualRep_Dual/tests/test_local_anchor.py"
+  ],
+  "integration_points": [
+    "DualRep_Dual/skins/positions/factory.py",
+    "DualRep_Dual/utils/config.py (default strategy ID only)",
+    "DualRep_Dual/configs/base.yaml (default strategy ID only)",
+    "DualRep_Dual/tests/support.py (choose a replacement strategy fixture)",
+    "DualRep_Dual/tests/test_contracts.py (generic checks exercise the selected default)",
+    "DualRep_Dual/tests/test_render_export.py (generic checks exercise the selected default)"
+  ],
+  "shared_read_only_dependencies": [
+    "DualRep_Dual/core/", "DualRep_Dual/joints/joint_trajectory.py", "DualRep_Dual/utils/geometry.py",
+    "DualRep_Dual/skins/positions/base.py", "DualRep_Dual/utils/memory.py"
+  ],
+  "private_state": ["owners", "ref_frames", "offset", "rotation", "scale", "radius", "base_log_scales"],
+  "cache_scope": "in-memory bounded CPU frame mappings per strategy instance",
+  "removal": "Remove owned paths and factory branch; choose a replacement config. Keep shared dependencies and historical runs."
+}

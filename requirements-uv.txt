@@ -4,7 +4,7 @@
 # uv pip install --python .venv --torch-backend cu128 -r requirements-uv.txt
 # Build the local CUDA extensions separately after this file (see README.md).
 
-# Reuse the shared DuoGS and DualRep runtime dependencies.
+# Reuse the shared DuoGS and DualRep_Dual runtime dependencies.
 -r requirements.txt
 
 # Pin the CUDA build explicitly instead of selecting a backend from the driver.

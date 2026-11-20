@@ -1,0 +1,4 @@
+extends: local_anchor.yaml
+
+data:
+  frame_ed: 50

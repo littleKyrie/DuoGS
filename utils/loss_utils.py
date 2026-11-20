@@ -14,7 +14,8 @@ import torch.nn.functional as F
 from torch.autograd import Variable
 from math import exp
 
-USE_FUSED_SSIM = True
+# USE_FUSED_SSIM = True
+USE_FUSED_SSIM = False # win10 + RTX5080 may use the PyTorch fused_ssim extension instead of the newest one build from submodule.
 try:
     from fused_ssim import fused_ssim
 except:

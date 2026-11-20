@@ -11,7 +11,8 @@ __pycache__/*
 /checkpoints/
 
 # Plans
-plans/DualRep/changes
+plans/DualRep_Dual/changes
 
 # Test files
-tests
+/tests/
+/DualRep_Dual/tests/

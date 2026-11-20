@@ -1,5 +1,7 @@
 # Windows 10/11 自动更新控制与后台训练笔记
 
+Python 原生崩溃的 WER 完整转储准备、训练启动、PDB 匹配和 WinDbg 分析命令，见 [Windows Python 训练崩溃诊断与 WinDbg 分析](windows_native_crash_analysis.md)。
+
 更新日期：2026-11-09。适用于本机 Windows 10/11 上的 Python 训练及其他长时间计算任务，可跨项目复用。
 
 本文约定项目位于 `E:\projects\MyProject`，虚拟环境为项目下的 `.venv`，训练入口为 `train.py`。使用时替换项目路径、入口和训练参数；`-s`、`-m` 仅为示例项目的输入、输出参数，并非 Python 或 Windows 通用参数。

@@ -1,0 +1,301 @@
+#
+# Copyright (C) 2023, Inria
+# GRAPHDECO research group, https://team.inria.fr/graphdeco
+# All rights reserved.
+#
+# This software is free for non-commercial, research and evaluation use 
+# under the terms of the LICENSE.md file.
+#
+# For inquiries contact  george.drettakis@inria.fr
+#
+"""Joint-only DuoGS training fork; all resume changes stay inside DualRep_Dual.
+Source and read-only shared dependencies are recorded in training_provenance.json.
+"""
+import os
+import torch
+from random import randint
+from utils.loss_utils import l1_loss
+from utils.loss_utils import fast_ssim as ssim
+from gaussian_renderer import render
+import sys
+from scene import Scene, GaussianModel
+from utils.general_utils import safe_state
+import uuid
+from tqdm import tqdm
+from utils.image_utils import psnr
+from argparse import ArgumentParser, Namespace
+from arguments import ModelParams, PipelineParams, OptimizationParams, LossParamsS1
+import shutil
+from pathlib import Path
+from utils.warp_utils import Warpper
+from utils.graph_utils import node_graph
+from rich.console import Console
+
+CONSOLE = Console(width=120)
+
+def prepare_joint_output_and_logger(args):    
+    if not args.model_path:
+        if os.getenv('OAR_JOB_ID'):
+            unique_str=os.getenv('OAR_JOB_ID')
+        else:
+            unique_str = str(uuid.uuid4())
+        args.model_path = os.path.join("./output/",args.source_path.split('/')[-1] + '_' + unique_str[0:2])
+
+        
+    # Set up output folder
+    print("Output folder: {}".format(args.model_path))
+    os.makedirs(args.model_path, exist_ok = True)
+    with open(os.path.join(args.model_path, "cfg_args"), 'w') as cfg_log_f:
+        cfg_log_f.write(str(Namespace(**vars(args))))
+
+    tb_writer = None
+    return tb_writer
+
+def train_joint_frame(
+    dataset, opt, pipe, lossp, testing_iterations, debug_from, is_start_frame,
+    frame_idx=1, args=None, *, joint_graph, warpDQB, joint_checkpoint=None,
+):
+    # Share per-run state across frames through explicit dependencies.
+    CONSOLE.log("Training joint:", frame_idx)
+    parallel_load = args.parallel_load
+    subseq_iters = args.subseq_iters
+    first_iter = 0
+    tb_writer = prepare_joint_output_and_logger(dataset)
+    ply_path = args.ply_path
+
+    # Initialize the model(Gaussians in this project)
+    # Clarify the main training params of the model.
+    joint_gaussian = GaussianModel(dataset.sh_degree)
+
+    # Load training data(cameras\images\ply in this project)
+    scene = Scene(dataset, joint_gaussian, dynamic_training = True, load_frame_id = frame_idx, ply_path = ply_path, parallel_load=parallel_load, stage = 1, warpDQB=warpDQB)
+
+    # Set up the training parameters for the model and add them to the optimizer
+    # Build the connection between the model params and the optimizer.
+    joint_gaussian.training_setup_t1(opt)
+
+    bg_color = [1, 1, 1] if dataset.white_background else [0, 0, 0]
+    background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
+
+    iter_start = torch.cuda.Event(enable_timing = True)
+    iter_end = torch.cuda.Event(enable_timing = True)
+
+    viewpoint_stack = None
+    ema_loss_for_log = 0.0
+    if is_start_frame==False:
+        opt.iterations = subseq_iters if subseq_iters else (opt.iterations // 2)
+
+    # Resume checkpoint
+    if joint_checkpoint is not None:
+        first_iter, viewpoint_stack, ema_loss_for_log = joint_checkpoint.begin_frame(
+            joint_gaussian, scene, opt, pipe, joint_graph, warpDQB, frame_idx)
+    
+    progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress",
+                        initial=first_iter, total=opt.iterations) 
+    first_iter += 1
+    loss = 0
+    
+    for iteration in range(first_iter, opt.iterations + 1):
+        iter_start.record()
+
+        joint_gaussian.update_learning_rate(iteration)
+        if iteration % 1000 == 0:
+            joint_gaussian.oneupSHdegree()
+
+        # Pick a random Camera
+        if not viewpoint_stack:
+            viewpoint_stack = scene.getTrainCameras().copy()
+        viewpoint_cam = viewpoint_stack.pop(randint(0, len(viewpoint_stack)-1))
+
+        # Render
+        if (iteration - 1) == debug_from:
+            pipe.debug = True
+        render_canonical = render(viewpoint_cam, joint_gaussian, pipe, background)
+        image_canonical , viewspace_point_tensor, visibility_filter, radii = render_canonical["render"], render_canonical["viewspace_points"], render_canonical["visibility_filter"], render_canonical["radii"]
+        
+        # Loss
+        gt_image = viewpoint_cam.original_image.cuda()
+        Ll1 = l1_loss(image_canonical, gt_image)
+        if is_start_frame:
+            ssim_value = ssim(image_canonical, gt_image)
+            loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_value)
+        else:
+            loss = Ll1
+
+        loss_info = {}
+        loss_info["rgb_loss"] = loss.item()
+        reg_loss, reg_loss_info = joint_graph.compute_loss(joint_gaussian, lossp, is_start_frame)
+        loss_info.update(reg_loss_info)
+
+        loss = loss + reg_loss
+        loss.backward()
+
+        iter_end.record()
+        if is_start_frame:
+            loss_info['gs_num'] = joint_gaussian.get_xyz.shape[0]
+        
+        with torch.no_grad():
+            # Progress bar
+            ema_loss_for_log = 0.4 * loss.item() + 0.6 * ema_loss_for_log
+
+            if iteration % 100 == 0:
+                progress_bar.set_postfix({"Loss": f"{ema_loss_for_log:.7f}", **{k: f"{v:.7f}" for k, v in loss_info.items()}})
+                progress_bar.update(100)
+            if iteration == opt.iterations:
+                progress_bar.close()
+
+            # Log and save
+            report_joint_training(tb_writer, joint_gaussian, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background))
+
+            # Densification only for the start frame
+            # Normal densification and pruning of the Gaussians based on the visibility of the current view and radii of the Gaussians in the image space.
+            if is_start_frame and iteration < opt.densify_until_iter:
+                # Keep track of max radii in image-space for pruning
+                joint_gaussian.max_radii2D[visibility_filter] = torch.max(joint_gaussian.max_radii2D[visibility_filter], radii[visibility_filter])
+                joint_gaussian.add_densification_stats(viewspace_point_tensor, visibility_filter)
+
+                if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0:
+                    size_threshold = 20 if iteration > opt.opacity_reset_interval else None
+                    joint_gaussian.densify_and_prune(opt.densify_grad_threshold, 0.1, scene.cameras_extent, size_threshold)
+
+                if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
+                    joint_gaussian.reset_opacity()
+
+            # Control the number of Gaussians to a target number
+            # Select GS based on the pruning scale used on the GS ids without thinking the geometry of the GSs. 
+            # This is a simple way to reduce the number of GSs to a target number.
+            if iteration == opt.densify_until_iter and is_start_frame:
+                points_num = joint_gaussian._xyz.shape[0]
+                prune_scale = int(points_num // opt.joint_gs_num) # '//' means integer division.
+                prune_scale = max(prune_scale, 1)
+                prune_mask = torch.ones(points_num, dtype=torch.bool, device=joint_gaussian._xyz.device) # True is default.
+                prune_mask[::prune_scale] = False # use slice operation(tensor[start:stop:step]) to select every prune_scale-th element to False
+                joint_gaussian.prune_points(prune_mask)
+
+            # Update the model parameters using the optimizer and zero the gradients for the next iteration
+            if iteration < opt.iterations:
+                # For the rest of the training frames, set the corresponding params grad as 0.
+                if is_start_frame==False:
+                    joint_gaussian.lock_gradient(lock_opacity = True, lock_scaling= True, lock_features= True)       
+                joint_gaussian.optimizer.step()
+                joint_gaussian.optimizer.zero_grad(set_to_none = True)
+
+            if joint_checkpoint is not None:
+                joint_checkpoint.after_iteration(joint_gaussian, scene, opt, pipe, joint_graph,
+                                                warpDQB, frame_idx, iteration, viewpoint_stack, ema_loss_for_log)
+
+    joint_gaussian.save_ply(os.path.join(dataset.model_path, "ckt", "point_cloud_%d.ply"% (frame_idx )))
+    
+    if is_start_frame:
+        joint_graph.graph_init(joint_gaussian.get_xyz, k = 8)
+
+    # After the training of current frame, we set up the regularization term for computaion of regular_loss.
+    joint_graph.regular_term_setup(joint_gaussian, velocity_option=True, warpDQB=warpDQB)
+    if joint_checkpoint is not None:
+        joint_checkpoint.complete_frame(joint_gaussian, scene, opt, pipe, joint_graph, warpDQB, frame_idx)
+
+def report_joint_training(tb_writer, gaussian, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs):
+    if tb_writer:
+        tb_writer.add_scalar('train_loss_patches/l1_loss', Ll1.item(), iteration)
+        tb_writer.add_scalar('train_loss_patches/total_loss', loss.item(), iteration)
+        tb_writer.add_scalar('iter_time', elapsed, iteration)
+
+    # Report test and samples of training set
+    if iteration in testing_iterations:
+        torch.cuda.empty_cache()
+        validation_configs = ({'name': 'test', 'cameras' : scene.getTestCameras()}, 
+                              {'name': 'train', 'cameras' : [scene.getTrainCameras()[idx % len(scene.getTrainCameras())] for idx in range(5, 30, 5)]})
+
+        for config in validation_configs:
+            if config['cameras'] and len(config['cameras']) > 0:
+                l1_test = 0.0
+                psnr_test = 0.0
+                for idx, viewpoint in enumerate(config['cameras']):
+                    image = torch.clamp(renderFunc(viewpoint, gaussian, *renderArgs)["render"], 0.0, 1.0)
+
+                    gt_image = torch.clamp(viewpoint.original_image.to("cuda"), 0.0, 1.0)
+                    if tb_writer and (idx < 5):
+                        tb_writer.add_images(config['name'] + "_view_{}/render".format(viewpoint.image_name), image[None], global_step=iteration)
+                        if iteration == testing_iterations[0]:
+                            tb_writer.add_images(config['name'] + "_view_{}/ground_truth".format(viewpoint.image_name), gt_image[None], global_step=iteration)
+                    l1_test += l1_loss(image, gt_image).mean().double()
+                    psnr_test += psnr(image, gt_image).mean().double()
+                psnr_test /= len(config['cameras'])
+                l1_test /= len(config['cameras'])          
+                CONSOLE.log("\n[ITER {}] Evaluating {}: L1 {} PSNR {}".format(iteration, config['name'], l1_test, psnr_test))
+                if tb_writer:
+                    tb_writer.add_scalar(config['name'] + '/loss_viewpoint - l1_loss', l1_test, iteration)
+                    tb_writer.add_scalar(config['name'] + '/loss_viewpoint - psnr', psnr_test, iteration)
+
+        torch.cuda.empty_cache()
+
+
+def main(argv=None):
+    parser = ArgumentParser(description="DualRep_Dual isolated DuoGS joints training")
+    
+    lp, op, pp = ModelParams(parser), OptimizationParams(parser), PipelineParams(parser)
+    lossp = LossParamsS1(parser)
+    
+    parser.add_argument('--debug_from', type=int, default=-1)
+    parser.add_argument('--detect_anomaly', action='store_true', default=False)
+    parser.add_argument('--test_iterations', nargs='+', type=int, default=[15000, 30000])
+    parser.add_argument('--quiet', action='store_true')
+    parser.add_argument('--frame_st', type=int, default=110)
+    parser.add_argument('--frame_ed', type=int, default=200)
+    parser.add_argument('--frame_step', type=int, default=1)
+    parser.add_argument('--motion_folder', type=str, default=None)
+    parser.add_argument('--ply_path', type=str, default=None)
+    parser.add_argument('--seq', action='store_true', default=False)
+    parser.add_argument('--parallel_load', action='store_true', default=False)
+    parser.add_argument('--subseq_iters', type=int, default=None)
+    parser.add_argument('--training_mode', type=int, choices=[1], default=1, help="joints only")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    
+    model_path = str(args.model_path)
+    if args.motion_folder is None:
+        args.motion_folder = os.path.join(model_path, 'track')
+      
+    # Create a checkpoint object to resume the training if needed.  
+    checkpoint_factory = globals().get('_joint_checkpoint_factory')
+    joint_checkpoint = checkpoint_factory(args) if checkpoint_factory is not None else None
+    
+    os.makedirs(model_path, exist_ok=True)
+    print("Optimizing joints " + model_path)
+    
+    project_root = Path(__file__).resolve().parents[2]
+    # relative paths of the files to be copied from the project root to the model path for reproducibility and provenance tracking.
+    for relative in ('arguments/__init__.py', 'utils/graph_utils.py', 'scene/gaussian_model.py',
+                     'DualRep_Dual/joints/training_loop.py', 'DualRep_Dual/joints/stage1.py',
+                     'DualRep_Dual/training_resume/joint_resume.py', 'DualRep_Dual/training_resume/base.py',
+                     'DualRep_Dual/training_resume/dispatch.py', 'DualRep_Dual/training_resume/state_utils.py',
+                     'DualRep_Dual/joints/training_provenance.json'):
+        shutil.copy(str(project_root/relative), model_path)
+    
+    safe_state(args.quiet)
+    
+    torch.autograd.set_detect_anomaly(args.detect_anomaly)
+    warpDQB = Warpper(args.frame_st, args.frame_ed, args.frame_step)
+    joint_graph = node_graph()
+    
+    # Restore the training state from the existing checkpoint 
+    if joint_checkpoint is not None:
+        joint_checkpoint.restore_context(joint_graph, warpDQB, "cuda")
+    
+    for frame_idx in range(args.frame_st, args.frame_ed, args.frame_step):
+        # Skip frames that have been completed in the previous training session.
+        if joint_checkpoint is not None and joint_checkpoint.skip_frame(frame_idx):
+            continue
+        
+        args.model_path = args.motion_folder   
+        train_joint_frame(
+            lp.extract(args), op.extract(args), pp.extract(args), lossp.extract(args),
+            args.test_iterations, args.debug_from, frame_idx == args.frame_st, frame_idx,
+            args=args, joint_graph=joint_graph, warpDQB=warpDQB,
+            joint_checkpoint=joint_checkpoint,
+        )
+    
+    print("\nJoints training complete.")
+
+
+if __name__ == "__main__":
+    main()

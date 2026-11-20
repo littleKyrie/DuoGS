@@ -33,7 +33,7 @@ pip install -r requirements.txt
 
 ### Setup with uv (alternative)
 
-The uv recipe uses **Python 3.12 / PyTorch 2.7.0 / CUDA 12.8** for both DuoGS and `DualRep`, including **Windows with NVIDIA RTX 50-series GPUs**. PyTorch 2.7 adds [Blackwell support and CUDA 12.8 wheels](https://pytorch.org/blog/pytorch-2-7/). The original Conda recipe above remains available for the older baseline. Run all commands from the repository root. This recipe uses the `uv pip` interface; no `pyproject.toml`, `uv sync`, or Conda environment is required.
+The uv recipe uses **Python 3.12 / PyTorch 2.7.0 / CUDA 12.8** for both DuoGS and `DualRep_Dual`, including **Windows with NVIDIA RTX 50-series GPUs**. PyTorch 2.7 adds [Blackwell support and CUDA 12.8 wheels](https://pytorch.org/blog/pytorch-2-7/). The original Conda recipe above remains available for the older baseline. Run all commands from the repository root. This recipe uses the `uv pip` interface; no `pyproject.toml`, `uv sync`, or Conda environment is required.
 
 **System prerequisites:** an NVIDIA GPU and driver compatible with CUDA 12.8, the **CUDA 12.8 Toolkit** including `nvcc`, and a CUDA-compatible C++ compiler. On Windows, run the extension build steps in an x64 MSVC developer shell with a compiler supported by CUDA 12.8; on Linux, use a supported GCC/G++ toolchain. uv installs Python packages, not the system CUDA compiler or GPU driver. See the [PyTorch CUDA extension documentation](https://docs.pytorch.org/docs/2.7/cpp_extension.html).
 
@@ -108,17 +108,17 @@ No shell activation is needed when using the interpreter explicitly. On Windows 
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import torch, torchvision, torchaudio; import diff_gaussian_rasterization, simple_knn._C, fused_ssim; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
-.\.venv\Scripts\python.exe -m DualRep.train --dry-run -s E:/path/to/data -m output/dualrep_v1
+.\.venv\Scripts\python.exe -m DualRep_Dual.train --dry-run -s E:/path/to/data -m output/dualrep_dual_v1
 ```
 
 On Linux:
 
 ```bash
 .venv/bin/python -c "import torch, torchvision, torchaudio; import diff_gaussian_rasterization, simple_knn._C, fused_ssim; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
-.venv/bin/python -m DualRep.train --dry-run -s /path/to/data -m output/dualrep_v1
+.venv/bin/python -m DualRep_Dual.train --dry-run -s /path/to/data -m output/dualrep_dual_v1
 ```
 
-For GPU training, the import check should print `2.7.0+cu128 12.8 True`. Use the same interpreter for the original `train.py`, `render.py`, and subsequent DualRep commands. The viewer remains a separate native C++ application. CUDA extension compilation, GPU imports, and training must still be verified on the target machine; a successful dependency resolution does not verify the bundled extensions on RTX 50-series hardware. When continuing an existing run, keep its original Python/PyTorch/CUDA combination and the corresponding extension builds rather than changing versions during checkpoint recovery.
+For GPU training, the import check should print `2.7.0+cu128 12.8 True`. Use the same interpreter for the original `train.py`, `render.py`, and subsequent DualRep_Dual commands. The viewer remains a separate native C++ application. CUDA extension compilation, GPU imports, and training must still be verified on the target machine; a successful dependency resolution does not verify the bundled extensions on RTX 50-series hardware. When continuing an existing run, keep its original Python/PyTorch/CUDA combination and the corresponding extension builds rather than changing versions during checkpoint recovery.
 
 ## Dataset
 Our code mainly evaluated on multi-view human centric datasets including [HiFi4G](https://github.com/moqiyinlun/HiFi4G_Dataset) and [DualGS](https://github.com/xyi1023/DualGS_Dataset) datasets. Please download the data you needed.
@@ -151,7 +151,7 @@ FFmpeg is preferred when available; otherwise `--backend auto` uses the existing
 
 With `--mask true`, select `--mask-method rembg` (the default) or `--mask-method rvm`. Both use `--mask-device auto` by default: prefer GPU and fall back to CPU when CUDA or the inference backend is unavailable. Use `--mask-device cpu` to force CPU, or `--mask-device cuda:1` to select another GPU (with the same CPU recovery). Device failures during inference retry the current frame once on CPU; invalid inputs/models remain errors. The console and `frame_manifest.json` report the actual device and fallback reason. The legacy `--rvm-device` name remains an alias.
 
-Both methods accept a local file through `--mask-model`: rembg uses ONNX; RVM uses FP32 TorchScript with the existing PyTorch installation. If omitted, the script recursively searches `<repository>/checkpoints/<method>/`, then `<repository>/checkpoints/`, then the method's standard caches (rembg's `U2NET_HOME` or `~/.u2net`, followed by Torch Hub checkpoints). It loads existing files without downloading or copying them. Keep supported standard filenames for automatic discovery; explicit rembg files also need their standard name to select architecture-specific preprocessing. Missing or ambiguous models produce an actionable error. See [complete search rules and filenames](plans/DualRep/video_extraction.md).
+Both methods accept a local file through `--mask-model`: rembg uses ONNX; RVM uses FP32 TorchScript with the existing PyTorch installation. If omitted, the script recursively searches `<repository>/checkpoints/<method>/`, then `<repository>/checkpoints/`, then the method's standard caches (rembg's `U2NET_HOME` or `~/.u2net`, followed by Torch Hub checkpoints). It loads existing files without downloading or copying them. Keep supported standard filenames for automatic discovery; explicit rembg files also need their standard name to select architecture-specific preprocessing. Missing or ambiguous models produce an actionable error. See [complete search rules and filenames](plans/DualRep_Dual/video_extraction.md).
 
 RVM resets recurrent state per camera and preserves the preceding frame's state when recovering on CPU; `--rvm-warmup 10` processes preceding frames without saving them. Both methods composite original RGB over white using predicted alpha. Existing masks remain supported through `--mask-dir`; unmasked extraction and existing-mask compositing do not load a neural model or search for weights. The former `--rvm-checkpoint` option has been removed.
 
@@ -173,7 +173,7 @@ uv pip install --python .venv -c requirements.txt "rembg[cpu]==2.0.69"
 
 With CPU ONNX Runtime, `auto` reports the unavailable CUDA backend and selects CPU. RVM does not need rembg. No separate mask requirements files are used. New segmentation backends follow the shared device and model resolution policy in [utils/AGENTS.md](utils/AGENTS.md).
 
-This script prepares images only. Undistortion, centered camera calibration, and an initial point cloud must still be prepared before DuoGS/DualRep training. The source videos are read-only; root `data/` and `output/` are excluded from Git.
+This script prepares images only. Undistortion, centered camera calibration, and an initial point cloud must still be prepared before DuoGS/DualRep_Dual training. The source videos are read-only; root `data/` and `output/` are excluded from Git.
 
 ## Training
 
