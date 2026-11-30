@@ -101,7 +101,7 @@ def weighted_loss(terms, config):
     )
 
 
-def train_skins(config, joint_trajectory, run, resume_checkpoint=None):
+def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record_vram=False):
     """Real training entry point. Logic checks never call this function."""
     device = torch.device(config.train.device)
     if device.type != "cuda" or not torch.cuda.is_available():
@@ -152,7 +152,8 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None):
     background = torch.tensor([float(config.data.white_background)] * 3, dtype=torch.float32, device=device)
     # Config parameters for the rasterization pipeline.
     pipe = SimpleNamespace(compute_cov3D_python=False, convert_SHs_python=False, separate_sh=True, debug=False)
-    torch.cuda.reset_peak_memory_stats(device)
+    if record_vram:
+        torch.cuda.reset_peak_memory_stats(device)
     
     # Training loop
     with (output / "train_log.jsonl").open("a", encoding="utf-8") as log:
@@ -191,16 +192,21 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None):
             model.appearance.project_parameters()
 
             # Log progress
-            if iteration % config.train.log_every == 0 or iteration == 1:
+            if iteration % config.train.log_every == 0 or iteration == 1 or (
+                record_vram and iteration == config.train.iterations
+            ):
                 record = dict(
                     step=iteration,
                     frame=frame,
                     camera=name,
                     loss=float(loss.detach()),
-                    terms={k: float(v.detach()) for k, v in terms.items()},
-                    cuda_peak_allocated=torch.cuda.max_memory_allocated(device),
-                    cuda_peak_reserved=torch.cuda.max_memory_reserved(device)
+                    terms={k: float(v.detach()) for k, v in terms.items()}
                 )
+                if record_vram:
+                    record.update(
+                        cuda_peak_allocated=torch.cuda.max_memory_allocated(device),
+                        cuda_peak_reserved=torch.cuda.max_memory_reserved(device)
+                    )
                 log.write(json.dumps(record, allow_nan=False) + "\n")
                 log.flush()
                 print(f"DualRep_Dual step={iteration} frame={frame} loss={record['loss']:.6f}", flush=True)

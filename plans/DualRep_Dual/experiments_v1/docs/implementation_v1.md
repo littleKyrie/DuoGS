@@ -1,6 +1,6 @@
 # DualRep_Dual v1 实现、运行与逻辑检查
 
-使用文档更新：2026-11-20，V1-C025 将实验包、输出和计划目录统一命名为 DualRep_Dual；使用入口见 [DualRep_Dual README](../../DualRep_Dual/README.md)，当前代码记录为 C025。
+使用文档更新：2026-11-26，V1-C026 将训练显存记录设为按需开启。V1-C025 将实验包、输出和计划目录统一命名为 DualRep_Dual。使用入口见 [DualRep_Dual README](../../../../DualRep_Dual/README.md)。
 
 文档补充：2026-11-09，V1-D007 记录[训练恢复基础设施重构方案](plan_train_v1.md#training-resume-design)，V1-D008 补充[阶段归档、验证与结果使用的命名和边界](plan_train_v1.md#stage-handoff-design)。两项已按 V1-C018 实施，当前入口见第 9.13 节；C019 已统一检查点命名且拒绝旧格式，详见第 9.14 节。
 
@@ -13,7 +13,7 @@
 ### 编号、当前状态与历史依据
 
 - `V1-Cxxx` 标识一次代码、配置或测试变更（包括修复、重构及代码注释修改），`V1-Dxxx` 标识一次独立文档或维护约定变更。它们与 A/A0/B/C 实验方案、checkpoint 的 `version=1` 分开使用。
-- 当前代码记录更新至 **V1-C025**：实验包、模块调用、输出、磁盘格式和计划目录统一命名为 DualRep_Dual；57 项合成测试通过，已有检查点已显式迁移，模型/优化器/RNG 数值不变。下一次代码或配置变更使用 `V1-C026`。独立文档仍为 **V1-D009**，下一次独立文档变更使用 `V1-D010`。
+- 当前代码记录更新至 **V1-C026**。下一次代码或配置变更使用 `V1-C027`。独立文档仍为 **V1-D009**，下一次独立文档变更使用 `V1-D010`。
 - 下列历史条目于 **2026-10-28 补录**，依据已保留的会话需求、当前源码、第 8/9 节验证记录及 `baseline_provenance.json`，按能够确认的功能批次归并。过去没有逐次保存的编辑顺序、精确时间和中间 diff 不作推断；日期未单独记录的条目明确标为“历史补录”。
 - 记录建立时，Git HEAD 为 `8962272`；`DualRep_Dual/` 与本 implementation 文档尚未作为独立改动提交。因此，下面的逻辑编号**不是可直接 checkout 的 Git revision**，也不代表已经保存了各批次的完整历史源码。原 DuoGS 来源 revision/blob/hash 可查 [baseline_provenance.json](../../DualRep_Dual/joints/training_provenance.json)，该文件用于原训练副本溯源，不能替代整个 DualRep_Dual 的版本历史。
 
@@ -44,6 +44,7 @@
 | [V1-C023](#v1-c023) | 为 initialize_skins 的七步初始化流程补充阅读注释。 | 仅注释；AST、可执行 token 和阶段一签名输入保持一致。 |
 | [V1-C024](#v1-c024) | Review 基准脚本迁入 `DualRep_Dual/tests/bench_mapping.py`；策略私有检查保持原位。 | 57 项测试通过；训练逻辑与检查点兼容性不变。 |
 | [V1-C025](#v1-c025) | 实验包、模块、计划和已有输出统一命名为 DualRep_Dual。 | 57 项测试通过；32 个检查点显式迁移，模型数值及 PLY/冻结帧分片保持不变。 |
+| [V1-C026](#v1-c026) | 显存统计改为按需开启；动态 Viewer 打包器移到共享工具目录。 | 两种采集口径见 V1 实验说明，检查点格式不变。 |
 | [V1-D001](#v1-d001) | 补充模块职责、调用链及实现 report。 | 已融入第 9 节。 |
 | [V1-D002](#v1-d002) | 增加 A0/A/B/C 编号与实现状态说明。 | 已保留在方案编号说明中。 |
 | [V1-D003](#v1-d003) | 补充配置注释、参数计算及与 ftgspp 的来源关系。 | 已保留在第 2 节。 |
@@ -343,6 +344,15 @@
 - **数值与边界：** 所有模型张量、优化器和 RNG 状态核对一致；51 个 PLY 与 50 个冻结帧分片原始字节不变。原 stage1 检查点中两个 NumPy float64 标量无损转为 Python float，以便标准 weights_only 读取，数值不变。历史 ZIP、补丁、原文件备份保留原字节及原名称作为证据；现行历史正文中的实验名及链接统一更新，不代表改写当时的真实源码。
 - **验证：** 57 项 CPU 合成测试通过；真实归档完整性检查、最终 step=30000 skins 模型 CPU 重建及配置/来源校验、stage1 标准受限读取和新源码签名匹配检查通过。仅改名后的 AST 与原源码按名称替换后的 AST 一致。未运行真实训练、optimizer.step 或 CUDA 渲染。
 - **依据与恢复：** [迁移附件](changes/V1-C025/README.md) 保存真实基线、修改前文本、原始检查点、逐项摘要、迁移脚本和验证结果。恢复需联动源码、计划、输出、格式和归档/源码摘要，核对当前文件后按范围处理，避免覆盖后续实验；不以新签名强行接受其他旧状态，恢复另记新编号。
+
+<a id="v1-c026"></a>
+
+#### V1-C026：按需记录训练显存（2026-11-26）
+
+- **行为。** 旧版 Skins 始终重置并在训练日志中读取 PyTorch CUDA 峰值。现在 `DualRep_Dual.train --record-vram` 显式传给 `train_skins`，从本次 Skins 优化循环开始收集并写入既有两个峰值字段。默认关闭。`-RecordVram` 单独控制 V1 PowerShell 的整卡采样，ftgspp 一键命令块用 `$recordVram` 选择同一个采样器。
+- **兼容。** CUDA 采集开关是进程参数，loss、梯度、优化器、YAML、归档和 checkpoint 格式及恢复校验保持原样。既有日志保留，关闭时新日志行省略显存字段。
+- **验证。** 核对 CLI 和 PowerShell 的默认及显式开启分支。用短时空载命令验证实际整卡采样、基线和退出码传递，用合成文件验证动态序列打包。未运行真实训练、CUDA 光栅化或 Viewer。
+- **依据与恢复。** `train.py`、`skins/trainer.py` 的改动基线为 `a7c3b92`。若恢复原有日志行为，只需在这两个文件恢复默认启用的峰值采集范围。整卡采样器和 Viewer 打包器是独立辅助工具。[V1 实验命令](actor4_bass_h0_h1_v1.md#optional-vram)
 
 ### 文档与维护约定变更
 
@@ -938,6 +948,8 @@ NPZ 字段为 `frames[T]`、`joint_ids[N]`、`xyz[T,N,3]`、可选 `valid[T,N]`�
 表面几何可传 `--surface-prediction <prediction.npz> --surface-reference <reference.npz>`，两者字段均为独立准备的 `points[N,3]`。报告双向平均欧氏 Chamfer（未平方）及距离阈值下的 precision/recall/F-score。必须使用统一的表面提取/采样方式；不会将稀疏 joint 或 skin 中心自动冒充重建表面。深度误差与轮廓 IoU 提供独立函数；当前 renderer 的 per-Gaussian depth 不是每像素深度图，未伪造对应监督指标。无独立参考的准确性项为 null。
 
 ## 7. 显存与模块替换
+
+Skins 的 `--record-vram` 仅控制 PyTorch 峰值日志，默认关闭。跨方法的整卡占用采样也默认关闭，按 [V1 命令](actor4_bass_h0_h1_v1.md#optional-vram) 显式开启。
 
 图像按一帧/一视角进入 GPU；joints 按帧分片在 CPU 读取；局部映射在 CPU 分块计算、按容量缓存，GPU 不保存整个序列。所有空间修正保留梯度，冻结的驱动变换不保留计算图。代价是 CPU 计算和分片 IO 较多，实际性能尚待用户训练测量。
 

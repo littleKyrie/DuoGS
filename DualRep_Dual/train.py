@@ -32,6 +32,7 @@ def parser():
     result.add_argument("--motion-folder", type=Path, help="Existing joints track/ckt directory for prepare stage")
     result.add_argument("--resume", dest="resume_checkpoint", type=Path, help="Full training-state checkpoint; format selects the recovery stage")
     result.add_argument("--dry-run", action="store_true", help="Print effective config/commands; do not train or read dataset")
+    result.add_argument("--record-vram", action="store_true", help="Log PyTorch CUDA peaks during Skins training")
     return result
 
 
@@ -55,6 +56,8 @@ def main(argv=None):
     # Decide which stages to execute.
     run_joints = args.stage in ("all", "stage1") and resume_stage != "stage2"
     run_skins = args.stage in ("all", "stage2")
+    if args.record_vram and not run_skins:
+        raise ValueError("--record-vram requires the Skins stage")
     # Decide checkpoint paths for the corresponding stages.
     joint_resume_checkpoint = args.resume_checkpoint if resume_stage == "stage1" else None
     skin_resume_checkpoint = args.resume_checkpoint if resume_stage == "stage2" else None
@@ -75,6 +78,7 @@ def main(argv=None):
             dict(
                 stage=args.stage,
                 config=config.state(),
+                record_vram=args.record_vram,
                 joint_training_command=joint_command,
                 resume_format=checkpoint_format,
                 resume_stage=resume_stage,
@@ -125,7 +129,8 @@ def main(argv=None):
         joint_trajectory = load_joint_trajectory(joints_archive, config.memory.joint_cache_frames)
         train_skins(
             config, joint_trajectory, run,
-            resume_checkpoint=skin_resume_checkpoint
+            resume_checkpoint=skin_resume_checkpoint,
+            record_vram=args.record_vram
         )
 
 
