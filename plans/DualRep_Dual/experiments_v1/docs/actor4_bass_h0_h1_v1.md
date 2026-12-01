@@ -125,7 +125,7 @@ try {
 }
 ~~~
 
-`--scale 1` 复用已经准备好的图像尺寸。V1 采用显式速度、1 秒最大时宽和边际门控，UFM 初始化和颜色校正沿用转换器的关闭设置。120k 是初始预算上限，实际初始化点数取决于对应关键帧的点云。保留 TOML 和实际点数。使用 `memory` 模式是为了适配设备。白底图像若造成匹配不足，检查 `_points/Actor4_Bass/` 各关键帧是否有足够有效点，并记录失败阶段。
+`--scale 1` 复用已经准备好的图像尺寸。`scripts/convert_dualgs.py` 现已默认加载 `configs/dualgs/dualgs_config.toml`（白底 `background_color = [1.0, 1.0, 1.0]`、前景缩放正则 `reg_opacity = 0.001` / `reg_scale = 0.001`、`init.duration = 0.1` 满足有限 `max_duration = 1` 下的 `duration < max_duration / 6` 约束），训练过程会在 `train.log` 记录每步的 `frame`、`cameras` 及分项 `loss`。V1 采用显式速度、1 秒最大时宽和边际门控，UFM 初始化和颜色校正沿用转换器的关闭设置。120k 是初始预算上限，实际初始化点数取决于对应关键帧的点云。保留 TOML 和实际点数。使用 `memory` 模式是为了适配设备。白底图像若造成匹配不足，检查 `_points/Actor4_Bass/` 各关键帧是否有足够有效点，并记录失败阶段。
 
 ### 3. 统一留出评分与对照
 
@@ -134,7 +134,7 @@ try {
 if ($LASTEXITCODE -ne 0) { throw 'ftgspp held-out evaluation failed.' }
 ~~~
 
-该命令用 DuoGS 渲染器在相同的 42 × 10 留出组合上重渲染，输出分数和观察帧预测、原图及轮廓。ftgspp 的原生训练使用自身背景设置，方法比较时记录这个差异。若缺少 LPIPS 权重，相关组一并去掉该选项。定性查看可将 `$ftgsPly` 的连续 PLY 导入 SuperSplat，或使用已有的同坐标系相机元数据打包至 Dynamic SIBR。[渲染和 Viewer 命令](../../plan.md)
+该命令用 DuoGS 渲染器在相同的 42 × 10 留出组合上重渲染，输出分数和观察帧预测、原图及轮廓。ftgspp 通过 `configs/dualgs/dualgs_config.toml` 默认启用白底渲染（`background_color = [1.0, 1.0, 1.0]`），与 DuoGS 评测白底口径一致；若使用早期黑底旧权重对照，比较时需单独注明。若缺少 LPIPS 权重，相关组一并去掉该选项。定性查看可将 `$ftgsPly` 的连续 PLY 导入 SuperSplat，或使用已有的同坐标系相机元数据打包至 Dynamic SIBR。[渲染和 Viewer 命令](../../plan.md)
 
 **H0 密集参考。** 各密集组评完后，可检查 ftgspp、DualGS、A/A0 的成对差值。
 
@@ -161,6 +161,189 @@ if ($LASTEXITCODE -ne 0) { throw 'A_ring8 skins training failed.' }
 & $py $tool evaluate --source "$data\heldout" --checkpoint "$aRing\stage2\checkpoints\step_030000.pt" --joints $ringArchive --output "$scores\A_ring8" --lpips
 if ($LASTEXITCODE -ne 0) { throw 'A_ring8 held-out evaluation failed.' }
 & $py $tool compare --baseline "$scores\ftgspp_ring8" --run "$scores\A_ring8"
+~~~
+
+### 4. Linux 服务器多组测试与 Holdout 执行指令
+
+以下在 Linux 服务器的 `FreeTimeGSPlusPlus` 仓库根目录执行（先 `source env.sh`）。脚本默认加载 `configs/dualgs/dualgs_config.toml`（白底 `[1.0, 1.0, 1.0]`、`reg_opacity = 0.001`、`reg_scale = 0.001`、`duration = 0.1`），详细显存与日志说明见 `FreeTimeGSPlusPlus/Notes/ftgspp-gpu-memory.md`。
+
+#### 方式 A · 基于 V1 已划分目录 `actor4_bass_v1_074_115` 完整执行（推荐，严格对齐 V1 隔离协议）
+
+`actor4_bass_v1_074_115/<split>` 中的机位编号不是连续的 `0..N-1`，因此需先用 `actor4_bass_v1.py prepare-ftgspp` 重编号并统一缩放到原 0 号机位的一半分辨率，再执行 `convert_dualgs.py`、RoMa 初始化、训练和就地 PLY 导出。
+
+**前置核对（仓库分支与配置）：**
+- `FreeTimeGSPlusPlus` 确认已拉取包含 `configs/dualgs/dualgs_config.toml` 的最新提交。
+- `DuoGS` 仓库确认位于 `experiment/DualRep` 分支（包含 `plans/DualRep_Dual/experiments_v1/scripts/actor4_bass_v1.py` 与 `export_ftgspp_ply.py`）；若是从 Windows 直接复制到 Linux 导致切换分支报本地修改，先执行 `git config core.fileMode false && git checkout -f -B experiment/DualRep origin/experiment/DualRep`。
+
+~~~bash
+cd /mnt/data0/4DGS_Projects/FreeTimeGSPlusPlus
+source env.sh
+
+# ===== 按需修改的公共变量（建议先用 ring8 跑通验证，再跑 dense / ring4 / arc4） =====
+export CUDA_VISIBLE_DEVICES=0
+SPLIT="ring8"   # 可选：ring8 / dense / ring4 / arc4
+
+DUOGS_REPO="/mnt/data0/4DGS_Projects/DuoGS"
+DATA_ROOT="/mnt/data0/4DGS_Dataset/DualGS_Dataset/actor4_bass_v1_074_115"
+OUT_ROOT="/mnt/data0/4DGS_Projects/FreeTimeGSPlusPlus/_run_dualgs/actor4_bass_v1_074_115/${SPLIT}"
+
+FTGS_INPUT="${OUT_ROOT}/input"
+FTGS_WORK="${OUT_ROOT}/work"
+FTGS_RUN="${FTGS_WORK}/Actor4_Bass"
+FTGS_CFG="${FTGS_WORK}/Actor4_Bass.toml"
+FTGS_PLY="${OUT_ROOT}/ply"
+
+# 1) 准备 V1 隔离训练输入（重编号为 0..N-1 + LANCZOS 统一半分辨率）
+#    注意：此步骤无进度条，静默写完才打印汇总；若中途 Ctrl+C 中断，重跑前需先 rm -rf "${FTGS_INPUT}"。
+#    另开终端可用下述命令监控已写入 PNG 数量（dense=2982, ring8=336, ring4/arc4=168）：
+#    watch -n 5 "find ${FTGS_INPUT} -name '*.png' 2>/dev/null | wc -l"
+uv run --no-sync python "${DUOGS_REPO}/plans/DualRep_Dual/experiments_v1/scripts/actor4_bass_v1.py" \
+  prepare-ftgspp \
+  --source "${DATA_ROOT}" \
+  --split "${SPLIT}" \
+  --output "${FTGS_INPUT}"
+
+LAST_CAM=$(python3 -c "import json; d=json.load(open('${FTGS_INPUT}/manifest.json')); print(len(d['camera_to_original']) - 1)")
+echo "SPLIT=${SPLIT}, train cameras = 0-${LAST_CAM}"
+
+# 2) 生成 TOML 并应用 V1 协议字段（prepare-ftgspp 已做半分辨率缩放，此处必须传 --scale 1）
+uv run --no-sync python scripts/convert_dualgs.py \
+  --dataset "${FTGS_INPUT}" \
+  --scene Actor4_Bass \
+  --out "${FTGS_WORK}" \
+  --frame-start 74 --frame-end 116 --fps 30 --scale 1 \
+  --train-cameras "0-${LAST_CAM}" \
+  --points-source roma --keyframe-stride 10 \
+  --iterations 30000 --num-gaussians 120000 \
+  --eval-every 0 --convert-only
+
+python3 - <<PY
+from pathlib import Path
+p = Path("${FTGS_CFG}")
+cfg = p.read_text(encoding="utf-8")
+for needle in ("max_duration = inf", "marginal_gating = false", "eval_cameras = [0]"):
+    assert needle in cfg, f"Missing expected default: {needle}"
+cfg = (
+    cfg.replace("max_duration = inf", "max_duration = 1")
+       .replace("marginal_gating = false", "marginal_gating = true")
+       .replace("eval_cameras = [0]", "eval_cameras = []")
+)
+p.write_text(cfg, encoding="utf-8")
+print("Patched V1 config:", p)
+PY
+
+grep -E 'max_duration|marginal_gating|background_color|reg_opacity|reg_scale|duration =|eval_cameras|train_cameras' "${FTGS_CFG}"
+
+# 3) 数据打包 -> RoMa 纯训练视角点云 -> 初始化 -> 训练
+uv run --no-sync python -m ftgspp.data.prep "${FTGS_CFG}"
+uv run --no-sync python -m ftgspp.init.points "${FTGS_CFG}"
+ls -lh "${FTGS_WORK}/_points/Actor4_Bass/"   # 核对各关键帧点云大小，确认白底未导致匹配枯竭
+uv run --no-sync python -m ftgspp.init "${FTGS_CFG}" "${FTGS_RUN}"
+uv run --no-sync python -m ftgspp.train "${FTGS_CFG}" "${FTGS_RUN}" \
+  --stages train --training-mode memory --seed 0
+
+# 4) 在服务器就地导出 74–115 帧 PLY（无需下载数十 GB 的 rgb.memmap）
+uv run --no-sync --with plyfile python \
+  "${DUOGS_REPO}/plans/DualRep_Dual/experiments_v1/scripts/export_ftgspp_ply.py" \
+  --run "${FTGS_RUN}" \
+  --output "${FTGS_PLY}"
+~~~
+
+训练监控（另开终端查看）：
+~~~bash
+grep -E 'Background color|CUDA peak|CUDA OOM|Relocation skipped|Stopping early' "${FTGS_RUN}/train.log"
+grep -E 'Iteration [0-9]*000 frame=' "${FTGS_RUN}/train.log"
+~~~
+
+多卡并行执行其余布局时，仅需切换 `CUDA_VISIBLE_DEVICES` 与 `SPLIT`（`ring8` / `dense` / `ring4` / `arc4`，各组输出路径互不冲突）。导出 `${FTGS_PLY}` 后，可在服务器 DuoGS 环境下直接评估，或仅将 `ply/` 目录拷回本地 `output/FreeTimeGSPlusPlus/actor4_bass_v1_074_115/<split>/ply/`，按本节第 3 步统一执行 `actor4_bass_v1.py evaluate --source "$data\heldout" --ply <ply目录> --output "$scores\ftgspp_<split>" --lpips` 及 `compare`/`report`。
+
+#### 方式 B · 基于原始完整 `4K_Actor4_Bass` 直接指定固定 10 机位 Holdout
+
+若服务器上直接从原始未拆分的 `4K_Actor4_Bass`（含全部 81 机位）运行 `scripts/convert_dualgs.py`，可通过 `--train-cameras` 与 `--eval-cameras` 指定同一批 10 台固定留出机位（`2,4,8,11,15,17,21,28,38,74`）、原始 **74–115 帧**、半分辨率（`--scale 0.5`）和 `120000` 高斯预算。默认 `--points-source colmap` 复用 COLMAP 稀疏点云；若要求初始化点云严格仅来自训练视角（与方式 A 隔离协议一致），改为 `--points-source roma`。
+
+~~~bash
+DATASET="/mnt/data0/4DGS_Dataset/DualGS_Dataset/4K_Actor4_Bass"
+HELDOUT="2,4,8,11,15,17,21,28,38,74"
+
+# H0 密集参考 dense（71 视角）
+CUDA_VISIBLE_DEVICES=0 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --train-cameras "0,1,3,5-7,9-10,12-14,16,18-20,22-27,29-37,39-73,75-80" \
+  --eval-cameras "$HELDOUT" \
+  --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_dense_120k"
+
+# H1 稀疏先导 ring8（8 视角，优先跑）
+CUDA_VISIBLE_DEVICES=1 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --train-cameras "0,3,24,30,37,50,56,60" \
+  --eval-cameras "$HELDOUT" \
+  --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_ring8_120k"
+
+# H1 更稀疏 ring4（4 视角）
+CUDA_VISIBLE_DEVICES=2 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --train-cameras "0,24,30,60" \
+  --eval-cameras "$HELDOUT" \
+  --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_ring4_120k"
+
+# H1 窄弧对照 arc4（4 视角）
+CUDA_VISIBLE_DEVICES=0 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --train-cameras "3,5,7,50" \
+  --eval-cameras "$HELDOUT" \
+  --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_arc4_120k"
+
+# 训练结束后：独立评估 10 机位原生指标，并可导出 74–115 帧 PLY 供本节第 3 步统一评分
+for split in dense ring8 ring4 arc4; do
+  run_dir="_run_dualgs/v1_074_115_${split}_120k/4K_Actor4_Bass"
+  CUDA_VISIBLE_DEVICES=0 uv run -m ftgspp.eval "$run_dir" "$run_dir/metrics.json"
+done
+~~~
+
+将服务器产物回传本地后，按 [总计划第 4 节](../../plan.md) 执行 `export_ftgspp_ply.py` 导出 `point_cloud_74.ply`～`point_cloud_115.ply`，再直接用本节第 3 步的 `actor4_bass_v1.py evaluate --source "$data\heldout" --ply <ply目录> --output "$scores\ftgspp_<split>" --lpips` 接入统一评分与 `compare`/`report`。
+
+#### 方式 C · 3DGS 风格自动间隔 Holdout（`--eval` / `--llffhold N`，用于 ftgspp 内部多组消融）
+
+`--eval` 按原始 COLMAP 图像文件名主干字典序每 8 台留出 1 台（`--llffhold N` 可指定其他间隔）。**注意其留出机位集合与 V1 固定 10 机位不同**，仅用于 ftgspp 内部筛查正则权重、高斯预算和初始时宽，不直接混入 V1 主表：
+
+~~~bash
+DATASET="/mnt/data0/4DGS_Dataset/DualGS_Dataset/4K_Actor4_Bass"
+
+# 消融 1：白底 + reg=0.001 + 120k（基准）
+CUDA_VISIBLE_DEVICES=0 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --eval --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_holdout8_120k_reg1e3"
+
+# 消融 2：白底 + 原始 reg=0.01 + 120k
+CUDA_VISIBLE_DEVICES=1 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --eval --background-color white --reg-opacity 0.01 --reg-scale 0.01 \
+  --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 120000 --out "_run_dualgs/v1_074_115_holdout8_120k_reg1e2"
+
+# 消融 3：白底 + reg=0.001 + 500k + 初时宽 0.3s
+CUDA_VISIBLE_DEVICES=2 uv run scripts/convert_dualgs.py \
+  --dataset "$DATASET" --scene 4K_Actor4_Bass \
+  --fps 30 --frame-start 74 --frame-end 116 --scale 0.5 \
+  --eval --background-color white --reg-opacity 0.001 --reg-scale 0.001 \
+  --init-duration 0.3 --training-mode memory --eval-every 0 --iterations 30000 \
+  --num-gaussians 500000 --out "_run_dualgs/v1_074_115_holdout8_500k_reg1e3"
 ~~~
 
 ## 命令（PowerShell，人工执行）
