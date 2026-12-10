@@ -1,6 +1,6 @@
 # DualRep_Dual 实验总计划
 
-更新于 2026-11-25。本文记录研究假设、阶段划分、对照和判据。数据选段、配置、命令和结果按版本记录。
+更新于 2026-12-03。本文记录研究假设、阶段划分、对照和判据。数据选段、配置、命令和结果按版本记录。
 
 **命名约定。** 本项目中的 **DualGS = DuoGS 原版训练流程**。`DuoGS` 是 GitHub fork 的仓库名，DualGS 是本计划对原版基线的简称。**DualRep** 指研究方案，`DualRep_Dual` 指以 DualGS 为基础的实验实现。FreeTimeGSPlusPlus（FreeTimeGS++，本地简称 `ftgspp`）可在 V1 做稀疏先导，并作为 V2 的正式对照。
 
@@ -37,15 +37,22 @@
 ### V1 · DualRep 与 DualGS
 
 - **H0 · 密集映射回归。** 在共享冻结 Joints 上比较原版 DualGS Skins、A、A0。A/A0 保持种子、候选池、预算、时间表示和优化设定一致，差异对应邻居身份的选择规则。配对检查留出视角的前景画质、手–琴边界、切换帧抖动和 owner 回退。A/A0 接近也可以通过映射回归。若二者共同落后于原版，结合 Joints 质量、映射诊断、Skins 预算和训练调度定位差距。
-- **H1 · 稀疏 Joints 的结构与形变。** V1 先用 Actor4 Bass 原始 74–115 帧训练 **71／8／4** 机位的 Joints，固定 **10** 个留出机位，记录轮廓、可见地标位移及弯身与回正时的失效。可选 `arc4` 检查相同机位数下覆盖范围的影响。完整的 H1 还需要在有独立三维参考的弱观测区域，比对稀疏 Joints 搬运和同种子、同时间窗的局部运动，检查位置误差与重新显露时的漂移。V1 的 Joints-only 结果先回答第一阶段表现，三维搬运对照作为后续的几何证据。
+- **H1 · 稀疏 Joints 的结构与形变。** V1 先用 Actor4 Bass 原始 74–115 帧训练 **71／8／4** 机位的 Joints，固定 **10** 个留出机位，记录轮廓（拆报 `Sil_Prec` 与 `Sil_Rec`）、可见地标位移及弯身与回正时的失效。可选 `arc4` 仅用于验证固定机位数下覆盖均匀性与完整共视的边界条件，不作为主线优化目标。完整的 H1 及跨方法 3D 几何对比**不得仅以同源 `joints_dense` 单一点云作为参考**（避免与 DualGS 一阶段正则共享同源偏置），必须补充**模型无关几何测试**（10 留出机位多视角渲染深度重投影一致性与深度图可视化）、**跨架构交叉密集参考**（同时在 `DualGS dense` 与干净版 `ftgspp_dense` 上交叉核对）及 **$\ge 3$ 标定机位三角化 3D 地标参考**。
 
-- **V1 附加实验 · ftgspp 稀疏先导。** 先在 Actor4 Bass 的 `ring8` 上测 FreeTimeGSPlusPlus，沿用原始 74–115 帧和固定 10 个留出机位，观察初始化、最终渲染和弯身／回正时的失效。需要配对比较时，在同一份 8 视角 Joints 上补训 A，再比较两套完整渲染。H1 的 Joints-only 继续用于诊断结构，H2/H3 的因果消融按 V2 计划进行。[V1 ftgspp 先导方案](experiments_v1/docs/actor4_bass_h0_h1_v1.md#ftgspp-v1-pilot)
+- **V1 附加实验 · ftgspp 稀疏先导。** 先在 Actor4 Bass 的 `ring8` 上测 FreeTimeGSPlusPlus，沿用原始 74–115 帧和固定 10 个留出机位，观察初始化、最终渲染和弯身／回正时的失效；再补跑 `ring4` 与干净版 `dense`（统一启用白底前景适配、去除训练期 `[0,1]` 截断与重定位大球护栏，并在论文中透明披露）。需要配对比较时，在同一份稀疏 Joints 上补训 A/A0，再比较两套完整渲染与模型无关几何。H1 的 Joints-only 继续用于诊断结构，H2/H3 的因果消融按 V2 计划进行。[V1 ftgspp 先导方案](experiments_v1/docs/actor4_bass_h0_h1_v1.md#ftgspp-v1-pilot)
+
+### V3 前收口门槛（H0/H1 → V3 置信度与映射优化前必过）
+
+在正式修改一阶段追踪与二阶段映射／置信度代码之前，先用几乎零额外训练成本的两道收口测试把基线与证据链钉实：
+
+1. **H0 与稀疏 `A`/`A0` 映射诊断收口。** 完成 `dense`（`DualGS` / `A` / `A0`）回归闭环，并结合 `ring8`/`ring4` 的 `A`/`A0` 留出评分及 `diagnostics.json`（`offset_radius_ratio`、`mapping_fallback_fraction`、是否继承 `cam 0` 单视角飞点），精确定位当前 `local_anchor` 映射的真实瓶颈（半径卡死 vs 错绑邻居 vs 一阶段浮漂），作为 V3 改动基线。
+2. **独立／模型无关 3D 几何证据与稀疏退化曲线补全。** 补齐干净版 `ftgspp_ring4` 与 `ftgspp_dense`（形成 `71 → 8 → 4` 稀疏退化斜率对比），并对 `DualRep`、`DualGS`、`ftgspp` 统一执行三项去同源偏置测试：① **10 留出机位多视角渲染深度重投影一致性**（基于统一 DuoGS 光栅化器 `override_color` 渲染期望深度，零外部真值依赖）；② **跨架构交叉密集参考**（同时相对 `DualGS dense` 与 `ftgspp_dense` 测双向 Chamfer／深度误差）；③ **多视角标定三角化 3D 物理地标误差**（关键帧 $\ge 3$ 大夹角原图三角化，重投影 `< 2 px`），并附连续帧时序稳定性与 Skins 有效寿命／门控分布对比。[V1 独立几何补充与收口清单](experiments_v1/docs/actor4_bass_h0_h1_v1.md#v3-pre-gate)
 
 **三方法完整重建。** `run_actor4_bass_v1.ps1 -Task Train -Split dense` 默认在后台串行训练三种方法并导出 ftgspp PLY，日志和退出状态保存在 `batch_logs/`。同一布局和输出目录下重跑会跳过已完成的模型，DualRep 有检查点时续训。密集组保留 A/A0。换成 `ring8`、`ring4` 或 `arc4` 可训练对应布局的 DualGS、DualRep A 和 ftgspp。训练成功后用同样的 `-Split` 执行 `-Task Evaluate`。H1 的第一阶段 Joints 仍可单独训练和评估。[V1 批量命令和重跑规则](experiments_v1/docs/actor4_bass_h0_h1_v1.md#run-by-split)
 
 训练产物存到 `output/<方法>/actor4_bass_v1_074_115/<布局>/`。方法目录分别为 `DualGS`、`DualRep_Dual` 和 `FreeTimeGSPlusPlus`。DualRep 的布局目录下再分 `Joints/`、`A/` 和 `A0/`。统一评分和批次日志保留在 `output/DualRep_Dual/actor4_bass_v1_074_115/` 下。[V1 目录对照](experiments_v1/docs/actor4_bass_h0_h1_v1.md#run-by-split)
 
-[V1 Actor4 Bass 方案与命令](experiments_v1/docs/actor4_bass_h0_h1_v1.md) · [PowerShell 入口](experiments_v1/scripts/run_actor4_bass_v1.ps1) · [V1 训练设计](experiments_v1/docs/plan_train_v1.md) · [V1 评审记录](experiments_v1/docs/review_v1.md)
+[V1 Actor4 Bass 方案与命令](experiments_v1/docs/actor4_bass_h0_h1_v1.md) · [V1 实验执行与结果汇总](experiments_v1/docs/experiment_execution_v1.md) · [PowerShell 入口](experiments_v1/scripts/run_actor4_bass_v1.ps1) · [V1 训练设计](experiments_v1/docs/plan_train_v1.md) · [V1 评审记录](experiments_v1/docs/review_v1.md)
 
 ### V2 · FreeTimeGSPlusPlus 对照
 
@@ -62,7 +69,7 @@ Hessian 是可选信号。优先测试局部观测项的小块 \(J^\top WJ\) 能
 ## 共同实验协议与证据边界
 
 - **稀疏协议。** 主表固定训练机位、时间段、分辨率和留出集。初始化、前景几何和置信度信号遵循同一可用输入范围，标定作为共同输入。密集 Joints 用于诊断性能上限，单列报告。先用 Actor4 Bass 做消融，再按需用 Neural3DV、Mobile-Stage 和自采舞台分别检验公开稀疏协议、多人遮挡和高位外推。
-- **证据口径。** NVS 用留出机位上的逐帧配对指标和动态前景片段。几何结论用独立三角化、扫描或深度参考，报告覆盖范围，并分别报告 Joints 轨迹与最终 Skins 表面。冻结版若获得几何收益，对应最终重建。需要声称 Joints 轨迹改善时，单独验证轨迹误差。
+- **证据口径。** NVS 用留出机位上的逐帧配对指标和动态前景片段。几何结论不得仅依赖同源 `joints_dense` 单一点云（避免与 DualGS 一阶段正则共享同源偏置），须结合**留出机位多视角渲染深度一致性（模型无关）**、**跨架构交叉密集参考（DualGS dense 与干净版 ftgspp_dense）**以及**独立标定三角化 3D 地标／扫描参考**，报告覆盖范围，并分别报告 Joints 轨迹与最终 Skins 表面。冻结版若获得几何收益，对应最终重建。需要声称 Joints 轨迹改善时，单独验证轨迹误差。
 - **复现口径。** 记录机位 ID、归档和配置、种子、实际步数、总 GS 数与每帧活跃 GS 数。显存和训练耗时作为可选的运行诊断，按设备适配或 OOM 排查需要记录。V1 显存采样默认关闭，需要时在 PowerShell 训练入口加 `-RecordVram`，或在 ftgspp 命令块中打开 `$recordVram`。实验结论以留出画质、结构和形变为依据。正式结果预先确定主指标和实质差异，按序列或动作事件做配对比较，关键对照重复训练以检查波动。[V1 显存诊断与命令](experiments_v1/docs/actor4_bass_h0_h1_v1.md#optional-vram)
 
 ### 逻辑自查
@@ -89,7 +96,7 @@ Hessian 是可选信号。优先测试局部观测项的小块 \(J^\top WJ\) 能
 | 评测目标 | 主证据与可视化 |
 | --- | --- |
 | **外观与 NVS** | 留出机位 PSNR↑、SSIM↑、LPIPS↓，辅以前景 PSNR、固定范围的局部放大图和同机位连续渲染。V1 的近白阈值掩码可用于白底 Actor4 Bass，其他数据沿用各自核对过的前景掩码。 |
-| **几何与形变** | 先对 Joints 单层做轮廓 IoU 和可见地标重投影。三维结论另用独立轨迹、深度或表面参考。报告有效覆盖、误差单位和距离阈值。同一物理地标的误差可以跨方法比较，各组内部的 GS 行号仅用于该组的轨迹。 |
+| **几何与形变** | 先对单层与完整模型做轮廓 IoU（拆报 `Sil_Prec`/`Sil_Rec`）和可见地标重投影。三维几何结论避免仅用同源 `joints_dense` 单一参考，须补充：① 统一 DuoGS 光栅化器渲染的 10 留出机位期望深度图及**多视角深度重投影一致性**（模型无关）；② 相对 `DualGS dense` 与干净版 `ftgspp_dense` 的**跨架构交叉表面／深度误差**；③ $\ge 3$ 标定机位三角化的独立 3D 物理地标轨迹。报告有效覆盖、误差单位和距离阈值。同一物理地标的误差可以跨方法比较，各组内部的 GS 行号仅用于该组的轨迹。 |
 | **绑定与置信度** | 同一位置对照 Joints、Skins、同屏和原图，记录邻居切换、owner 回退和位置残差。H4 分开报告置信度与独立搬运误差的排序关系，以及开启干预后的配对误差变化。 |
 
 **Actor4 Bass V1。** 当前已落地的实验脚本覆盖 H0、H1 及 ftgspp 先导。用 PowerShell 入口的 `-Task Evaluate` 在统一的 10 个 `heldout` 机位上评分，再用 `-Task Report` 从已有分数生成 `eval/results.md`。汇总包含全段和各动作阶段的指标均值与样本数，分别列出 H0 密集重建、H1 Joints-only 和已评估的稀疏完整重建。用 `-Task Compare` 可在终端查看 Markdown 配对差值表，包括全段、动作阶段和机位。V2/V3 的采样、消融和评分入口随对应实验另配。[V1 评测与汇总命令](experiments_v1/docs/actor4_bass_h0_h1_v1.md#markdown-results) · [V1 评估脚本](experiments_v1/scripts/actor4_bass_v1.py)
