@@ -1,10 +1,17 @@
-# 项目测试脚本约定
+# 仓库目录职责与文档分层
+
+- **原版 DuoGS 根目录源码**（`train.py`、`scene/`、`gaussian_renderer/`、`scripts/` 及原有 `utils/` 模块）：保持只读不动；需要调整的训练逻辑放在 `DualRep_Dual/` 副本或适配层。
+- **`DualRep_Dual/`**：核心实验代码包；**`utils/`**：跨实验共享工具（修改时遵守对应子目录 `AGENTS.md`）。
+- **`plans/DualRep_Dual/`**：[plan.md](plans/DualRep_Dual/plan.md) 为活态研究总纲；全局操作手册（`qualitative_viewer_guide.md`、`video_extraction.md`）放同级目录；各版本文档与脚本统一归入 `experiments_vN/{docs,scripts}/`。
+- **`Notes/`**：领域知识科普、评价指标说明与通用工程笔记。
+
+# 项目测试脚本与验证约定
 
 - 新建或重命名的测试脚本目录统一使用 `tests/`，例如 `DualRep_Dual/tests/`；不再使用 `checks/`、`testing/` 等名称作为测试目录。
 - 测试用例文件使用 `test_*.py`；测试入口、fixture 和辅助文件可使用 `__main__.py`、`support.py` 等明确名称。
-- 测试代码与真实训练入口分离，运行代码不得依赖测试包。测试脚本不应因导入训练模块就启动训练。
+- 测试代码与真实训练入口分离，运行代码不得依赖测试包；测试脚本不应因导入训练模块就启动训练。
 - 按用户约定，测试目录保留为本地验证文件并由 `.gitignore` 忽略，不为了提交测试脚本使用强制添加。
-- 修改 `DualRep_Dual/` 或 `utils/` 时，同时遵守对应子目录中的 `AGENTS.md`。
+- **三层验证边界**：常规改动跑 CPU 合成单测；涉及 Loss、梯度、CUDA 渲染、Relocation 或训练循环时，允许在**临时目录**运行 **5–50 步 GPU 冒烟调试**（测完清理，严禁污染正式 `output/` 或覆盖正式 checkpoint）；正式长耗时训练由用户手动启动或显式指令触发。
 
 # 科研诚信与评测红线
 
@@ -16,3 +23,7 @@
 4. **严格归因与受控变量**：任何横向对比必须透明披露初始化来源（随机点云 vs RoMa/MASt3R）、损失配置（如 LPIPS）、图元预算、relocation 状态与机位划分；绝不把初始化红利或工程技巧归功于核心算法模块。
 5. **防数据泄漏与防循环论证**：`heldout` 留出机位严禁以任何形式参与训练、初始化点云生成、场景归一化或阈值调参；3D 几何评价不得仅依赖单一、同源的密集参考模型。
 6. **源码隔离与核心变更必测**：原版 DuoGS 根目录源码与基线配置保持只读不动；凡涉及评估指标、3D 投影变换、Loss/梯度或核心数学的改动，必须配有合成数值单元测试并做独立代码审查。
+
+# Skills 协同指针
+
+- 实验设计、基线与消融矩阵、代码审查、训练排错及文献对比优先参照 [plans/DualRep_Dual/plan.md](plans/DualRep_Dual/plan.md) 第 5 节的 Skills 分工（如 `3dgs-experiment-planner`、`3dgs-code-reviewer`、`3dgs-training-debugger`、`research-expert-team`、`codex-collab`、`idea-evaluator`、`3dgs-method-compare`）。
