@@ -137,6 +137,6 @@ $$
   - 文档：[experiment_execution_v1.md](experiments_v1/docs/experiment_execution_v1.md)（真实执行与论文参考结论） · [actor4_bass_h0_h1_v1.md](experiments_v1/docs/actor4_bass_h0_h1_v1.md)（实验设定与命令） · [plan_train_v1.md](experiments_v1/docs/plan_train_v1.md)（两阶段训练设计） · [implementation_v1.md](experiments_v1/docs/implementation_v1.md)（代码改动与恢复索引 `V1-Cxxx`） · [review_v1.md](experiments_v1/docs/review_v1.md)
   - 脚本：[experiments_v1/scripts/](experiments_v1/scripts/)（`actor4_bass_v1.py`、`eval_v1_geometry.py`、`prepare_roma_stage1_init.py`、`export_ftgspp_ply.py`、`run_actor4_bass_v1.ps1`、`run_gap2_roma_init.ps1`）
   - 结果：[eval/results.md](../../output/DualRep_Dual/actor4_bass_v1_074_115/eval/results.md)
-- **V2 归档计划** 在 `experiments_v2/docs/` 分设 `plan_v2.md`、`method_v2.md`、`experiments_v2.md` 与 `implementation_v2.md`。正式落库时记录独立文档变更，代码里程碑从 `V2-C001` 起按实际完成情况登记。
+- **V2 文档**　项目负责人可先读[实验总览](experiments_v2/docs/overview_v2.md)，了解实验路线、当前进度、假设验证状态与重大决策依据。专项入口为[研究计划](experiments_v2/docs/plan_v2.md)、[数学方法](experiments_v2/docs/method_v2.md)、[实验协议](experiments_v2/docs/experiments_v2.md)和[实现索引](experiments_v2/docs/implementation_v2.md)。
 - **V3 归档计划** 在 `experiments_v3/` 单列 H6 的数据划分、对应来源、运动误差与恢复实验。V4 暂不建训练分支。
 - **仓库约定**：[根目录 AGENTS.md](../../AGENTS.md) · [DualRep_Dual/AGENTS.md](../../DualRep_Dual/AGENTS.md) · [utils/AGENTS.md](../../utils/AGENTS.md)
