@@ -1,0 +1,14 @@
+# Development candidate inherited from the repository JointConfig and V1 budget.
+# NOT a measured Kubric optimum or authorization to launch formal training.
+# Native resolution; data path, camera split, seed, units and frames are bound by the input manifest.
+data:
+  resolution: 1
+joints:
+  iterations: 30000
+  subseq_iters: 6000
+  joint_gs_num: 15000
+  graph_k: 8
+  checkpoint_every: 1000
+train:
+  device: cuda
+  relocation: false
