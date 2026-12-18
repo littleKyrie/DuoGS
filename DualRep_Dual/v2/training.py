@@ -66,7 +66,7 @@ def joints_camera_info(spec,path,uid):
         image_path=str(path),image_name=Path(spec.name).stem,width=spec.width,height=spec.height)
 
 
-def stage1(config,m,run,signature,mode,resume,keep_boundary=None):
+def stage1(config,m,run,signature,mode,resume,keep_boundary=None,experiment=None):
     import torch
     from arguments import ModelParams,OptimizationParams,PipelineParams,LossParamsS1
     from DualRep_Dual.joints import training_loop as base
@@ -94,7 +94,32 @@ def stage1(config,m,run,signature,mode,resume,keep_boundary=None):
     run_dir.mkdir()
     (run_dir/"track").mkdir()
     observed_sh={}
+    motion=None
+    if experiment:
+        from .motion_runtime import MotionRuntime
+        motion=MotionRuntime(experiment["group"],experiment["route"],run,m,config)
     class Recovery(signed_payload(JointTrainingResume,"joints",signature,run)):
+        def begin_frame(self,model,scene,opt,pipe,graph,warp,frame):
+            saved=super().begin_frame(model,scene,opt,pipe,graph,warp,frame)
+            if motion is not None:
+                if frame==motion.frames[0]:
+                    from .motion_controls import prefix_state
+                    motion.prefix_states["initial"]=prefix_state(model,graph,warp,scene,pipe)
+                motion.probe(model,scene,saved[0],opt.iterations,frame,pipe=pipe)
+            return saved
+
+        def after_iteration(self,model,scene,opt,pipe,graph,warp,frame,iteration,stack,ema):
+            if motion is not None:
+                motion.probe(model,scene,iteration,opt.iterations,frame,pipe=pipe)
+            return super().after_iteration(model,scene,opt,pipe,graph,warp,frame,iteration,stack,ema)
+
+        def complete_frame(self,model,scene,opt,pipe,graph,warp,frame):
+            # Native ARAP has already captured its targets. Change only the
+            # inherited displacement, before serializing the completed frame.
+            if motion is not None:
+                motion.complete(model,scene,graph,warp,frame,pipe=pipe)
+            return super().complete_frame(model,scene,opt,pipe,graph,warp,frame)
+
         def _save(self,model,scene,opt,pipe,graph,warp,frame,iteration,stack,ema,phase):
             super()._save(model,scene,opt,pipe,graph,warp,frame,iteration,stack,ema,phase)
             if phase=="frame_complete":
@@ -159,6 +184,10 @@ def stage1(config,m,run,signature,mode,resume,keep_boundary=None):
               frame==args.frame_st,frame,args=args,joint_graph=graph,warpDQB=warp,joint_checkpoint=ck)
     manifest=dict(args=vars(args),seed=seed,scene=actual,graph=mode,spec=digest(m),per_frame_sh=observed_sh,
                   empty_rows=getattr(graph,"empty_rows",None),v1_underflow=getattr(graph,"v1_underflow",None))
+    if experiment:
+        from .motion_controls import control_manifest
+        manifest["experiment"]=experiment
+        manifest["motion_controls"]=control_manifest(motion.path,motion.frames,motion.prefix_states)
     if "time_basis" in m["spec"]:
         manifest["time_basis"]=m["spec"]["time_basis"]
     dump(run_dir/"manifest.json",manifest)
@@ -166,7 +195,7 @@ def stage1(config,m,run,signature,mode,resume,keep_boundary=None):
                         config.joints.graph_k,metadata={"v2":manifest,"input":digest(m)})
 
 
-def stage2(config,m,run,signature,archive,budget,resume):
+def stage2(config,m,run,signature,archive,budget,resume,experiment=None,parents=None):
     from DualRep_Dual.skins import trainer
     from DualRep_Dual.training_resume import skin_resume
     from DualRep_Dual.v2.trajectory import CachedTrajectory
@@ -184,7 +213,6 @@ def stage2(config,m,run,signature,archive,budget,resume):
     def init_rng(_seed):
         trainer.seed_rng(m["streams"]["skins_seed"])
         random.seed(m["streams"]["skins_camera"])
-    config.train.seed=m["streams"]["skins_seed"]
     Signed=signed_payload(skin_resume.SkinTrainingResume,"skins",signature,run)
     def read_v2(path):
         val=load_state(path)
@@ -192,6 +220,9 @@ def stage2(config,m,run,signature,archive,budget,resume):
         return None,val
     class Recovery(Signed):
         _load=bind(skin_resume.SkinTrainingResume._load,read_resume=read_v2)
+    if experiment:
+        from .intervention import skins_dispatch
+        return skins_dispatch(config,m,run,signature,archive,traj,Dataset,init_rng,Recovery,experiment,parents)
     train=bind(trainer.train_skins,StreamingDataset=Dataset,SkinTrainingResume=Recovery,seed_rng=init_rng)
     train(config,traj,run,resume_checkpoint=resume,record_vram=True)
     dump(run/"cache.json",dict(hits=traj.cache.hits,disk_reads=traj.cache.reads,peak_frame_bytes=traj.cache.peak,
@@ -211,7 +242,7 @@ def config_chain(path):
     return files
 
 
-def execute(root,cfg_path,out,stage,mode="A-safe",archive=None,resume=None,cache_mib=256,keep_boundary=None):
+def execute(root,cfg_path,out,stage,mode="A-safe",archive=None,resume=None,cache_mib=256,keep_boundary=None,*,experiment=None,warmup=None,field=None):
     from DualRep_Dual.utils.config import load_config
     import torch
     if stage not in ("joints","skins") or mode not in ("A","A-safe") or type(cache_mib)is not int or cache_mib<=0:
@@ -220,7 +251,17 @@ def execute(root,cfg_path,out,stage,mode="A-safe",archive=None,resume=None,cache
         raise ValueError("Use FRAME:ITER:in_frame or FRAME:ITER:frame_complete for Joints only")
     if stage=="skins" and not archive or stage=="joints" and archive:
         raise ValueError("Provide --archive for skins only")
-    m=verify(root);s=m["spec"];frames=s["frames"];step=(frames[1]-frames[0] if len(frames)>1 else 1)
+    extra_protection=()
+    if experiment:
+        from .actor4_contract import protected_paths, verified
+        extra_protection=protected_paths(root)
+        out=output_path(out,root,*extra_protection)
+        m=verified(root)
+        if protected_paths(root,m)!=extra_protection:
+            raise ValueError("Actor4 protected roots changed during verification")
+    else:
+        m=verify(root)
+    s=m["spec"];frames=s["frames"];step=(frames[1]-frames[0] if len(frames)>1 else 1)
     if stage=="skins" and s.get("time_basis")=="original_frame_index":
         raise ValueError("Frame-index cadence is enabled only for position-only Joints experiments")
     if m["normalization"]["radius"]<=0:
@@ -235,16 +276,29 @@ def execute(root,cfg_path,out,stage,mode="A-safe",archive=None,resume=None,cache
     config.memory.mapping_cache_frames=max(2,config.memory.mapping_cache_frames)
     if config.train.device not in ("cuda","cuda:0"):
         raise ValueError("V2 GPU entry currently supports cuda:0 only")
-    protected=[root,*config_files,archive,resume]
+    if experiment:
+        from .intervention import validate
+        validate(experiment,stage,mode,s,config,resume,keep_boundary)
+    protected=[root,*extra_protection,*config_files,archive,resume,warmup,field]
     out=output_path(out,*protected)
     torch.cuda.set_device(0)
     if archive:
         meta=load(Path(archive)/"index.json").get("metadata",{}).get("v2",{})
         if meta.get("graph")!=mode:
             raise ValueError("Skins mode must match the actual archive's Joints graph mode")
+    requested_seed=config.train.seed
+    if stage=="skins":
+        config.train.seed=m["streams"]["skins_seed"]
     signed=dict(stage=stage,mode=mode,pixel_recipe=("Joints: original loadCam, round/PIL resize" if stage=="joints"
                 else "Skins: original StreamingDataset, floor/LANCZOS resize"),baseline_kind='A-staged' if mode=='A' else 'A-safe',inputs=digest(m),config=config.state(),configuration_files={str(p):sha(p) for p in config_files},streams=m["streams"],code=provenance(),
                 env=environment(),cache_mib=cache_mib,archive=sha(Path(archive)/"index.json") if archive else None)
+    if stage=="skins":
+        signed["seed_record"]=dict(requested_train_seed=requested_seed,effective_train_seed=config.train.seed,
+                                   camera_sampler_seed=m["streams"]["skins_camera"])
+    parents=None
+    if experiment:
+        from .intervention import branch_parents
+        signed["experiment"],parents=branch_parents(experiment,signed,warmup,field,archive)
     sig=digest(signed)
     if resume:
         payload=load_state(resume);header(stage,sig,payload)
@@ -261,8 +315,8 @@ def execute(root,cfg_path,out,stage,mode="A-safe",archive=None,resume=None,cache
     out.mkdir(parents=True,exist_ok=False)
     dump(out/"run.json",dict(signature=sig,**signed))
     if stage=="joints":
-        stage1(config,m,out,sig,mode,resume,keep_boundary)
+        stage1(config,m,out,sig,mode,resume,keep_boundary,signed.get("experiment"))
         if keep_boundary and not (out/'stage1/checkpoints/retained.pt').is_file():
             raise ValueError('Requested boundary did not occur at a saved checkpoint')
     else:
-        stage2(config,m,out,sig,archive,cache_mib*1024**2,resume)
+        stage2(config,m,out,sig,archive,cache_mib*1024**2,resume,signed.get("experiment"),parents)

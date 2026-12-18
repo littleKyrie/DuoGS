@@ -6,8 +6,11 @@ from DualRep_Dual.v2.inputs import digest,dump,load,output_path,prepare,sha
 
 
 def actor4(source,consumer,out,frames,split,seed):
+    from DualRep_Dual.v2.actor4_contract import source_protected_paths
+
     source,consumer=Path(source).resolve(),Path(consumer).resolve()
-    out=output_path(out,source,consumer)
+    protected=source_protected_paths(source,split=split)
+    out=output_path(out,source,consumer,*protected)
     cameras={"ring4":[0,24,30,60],"ring8":[0,3,24,30,37,50,56,60]}
     names=[f"{i}.png" for i in cameras[split]]
     rom=load(source/"roma_init_manifest.json"); past=load(consumer)

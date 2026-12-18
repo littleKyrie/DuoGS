@@ -31,6 +31,18 @@ def main(argv=None):
     cmd("archive",archive=required)
     cmd("train",inputs=required,config=required,out=required,stage=dict(choices=("joints","skins"),required=True),
         mode=dict(choices=("A","A-safe"),default="A-safe"),archive=dict(type=Path),resume=dict(type=Path),cache_mib=dict(type=int,default=256),keep_boundary=dict(type=str))
+    route=dict(choices=("F_M","F_H"),default="F_M")
+    train_io=dict(inputs=required,config=required,out=required)
+    bind_io=dict(**train_io,archive=required)
+    cmd("motion-train",**train_io,group=dict(choices=("A-safe","Robust","V+res","G","D","X"),required=True),route=dict(choices=("F_M","F_H","F_H+q_count"),default="F_M"))
+    cmd("binding-warmup",**bind_io,warmup_step=dict(type=int,required=True))
+    cmd("binding-field",**bind_io,warmup=required,route=route)
+    cmd("binding-train",**bind_io,warmup=required,field=required,
+        group=dict(choices=("A","G","D","X","D-same","U","Add"),required=True),
+        route=route,gate=dict(choices=("strict","valid","hybrid"),default="strict"),
+        conservative=dict(action="store_true"))
+    cmd("actor4-plan",source=required,python=required,out_root=required,plan_file=required,
+        profile=dict(choices=("smoke","development","full"),required=True),eval_source=dict(type=Path),seed=dict(type=int,default=17))
     cmd("kernel-check")
     cmd("extract",inputs=required,archive=required,out=required,frames=frames,sh_degree=dict(type=int),depth_max=dict(type=float),alpha_min=dict(type=float,default=0.5),
         resolution=dict(type=int,required=True),field_spec=dict(type=Path),legacy_source=dict(type=Path))
@@ -65,6 +77,33 @@ def main(argv=None):
     elif a.action=="train":
         from DualRep_Dual.v2.training import execute
         execute(a.inputs,a.config,a.out,a.stage,a.mode,a.archive,a.resume,a.cache_mib,a.keep_boundary)
+    elif a.action=="actor4-plan":
+        from actor4_plan import create
+        create(a)
+    elif a.action in ("motion-train","binding-warmup","binding-field","binding-train"):
+        from DualRep_Dual.v2.training import execute
+        required_paths=[(a.inputs/"v2_inputs.json","v2.py actor4-prepare --source RING4/data --consumer RING4/run/stage1/manifest.json --frames FRAMES --split ring4 --seed 17 --out PREP"),
+                        (a.config,"choose configs/actor4_direction_dev.yaml or actor4_direction_smoke.yaml")]
+        if hasattr(a,"archive"):
+            required_paths.append((a.archive/"index.json","v2.py motion-train --inputs PREP/train --config CFG --group A-safe --out JOINT_RUN; --archive is JOINT_RUN/stage1/joints"))
+        if hasattr(a,"warmup"):
+            required_paths.append((a.warmup/"warmup.json","v2.py binding-warmup --inputs PREP/train --config CFG --archive JOINTS --warmup-step N --out W"))
+        if hasattr(a,"field"):
+            required_paths.append((a.field/"binding_receipt.json","v2.py binding-field --inputs PREP/train --config CFG --archive JOINTS --warmup W --out F"))
+        missing=[f"{path}: {how}" for path,how in required_paths if not path.is_file()]
+        if missing:
+            p.error("Missing dependency (prepare manually, no automatic training):\n"+"\n".join(missing))
+        if a.action=="motion-train":
+            execute(a.inputs,a.config,a.out,"joints",experiment=dict(kind="motion",group=a.group,route=a.route))
+        elif a.action=="binding-warmup":
+            execute(a.inputs,a.config,a.out,"skins",archive=a.archive,
+                    experiment=dict(kind=a.action,group="A",warmup_step=a.warmup_step))
+        elif a.action=="binding-field":
+            from DualRep_Dual.v2.intervention import collect_field
+            collect_field(a.inputs,a.config,a.archive,a.warmup,a.out,a.route)
+        else:
+            execute(a.inputs,a.config,a.out,"skins",archive=a.archive,warmup=a.warmup,field=a.field,
+                    experiment=dict(kind="binding-child",group=a.group,gate=a.gate,route=a.route,conservative=a.conservative))
     elif a.action=="kernel-check":
         from DualRep_Dual.v2.observe import kernel_check
         print(json.dumps(kernel_check()))

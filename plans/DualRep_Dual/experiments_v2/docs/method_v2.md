@@ -2,6 +2,10 @@
 
 **2026-12-17 · V2-D002 · 状态：待验证的研究设计，非实现说明或实验结论。** 依据[总纲](../../plan.md)、[V1 设计](../../experiments_v1/docs/plan_train_v1.md)、[执行记录](../../experiments_v1/docs/experiment_execution_v1.md)和[实测表](../../../../output/DualRep_Dual/actor4_bass_v1_074_115/eval/results.md)。实验编号见 [experiments_v2.md](experiments_v2.md)，工程契约见 [implementation_v2.md](implementation_v2.md)。
 
+**V2-D004（2026-12-18）**：本轮先做 Actor4 ring4 内部开发。MV-Kubric 独立三维真值验证暂停作为前置条件，H4a 维持未验证；不降低评分门限。画质、局部位移和渲染敏感性不能替代真实轨迹与表面证据。
+
+D004 只调整开发证据与先后，不改以下 D002 数学，也不把局部 RGB 扰动当作真实几何误差或 RGB Hessian。
+
 ## 1. 从失效现象到可证伪命题
 
 Actor4 Bass 074–115 的 ring4 同源首帧 RoMa 对照中，A 的全图 PSNR 较 FTGS++ 高 0.6505 dB，前景反低 0.3079 dB；相对密集共识的中位差较小（1.64 对 1.83 cm），P90 较大（9.36 对 8.07 cm），覆盖也不同（98.17% 对 98.77%）。均值和尾部必须分开看。**不能拿 Joints 的投影深度中位差 2.19 cm 减去某个 Skin 的偏移半径，推断这里必然需要多少厘米的纠偏。** 两者不在相同对象、对应关系或误差坐标上。多层深度混合、初始化、边界遮挡、错误绑定、空槽和外观损失都可能产生同一现象。

@@ -1,0 +1,15 @@
+# Engineering only: not development budget, not scientific comparison.
+extends: actor4_direction_dev.yaml
+joints:
+  iterations: 5
+  subseq_iters: 5
+  joint_gs_num: 64
+  checkpoint_every: 5
+skins:
+  budget: 128
+  sh_degree: 0
+train:
+  iterations: 10
+  warmup_steps: 5
+  checkpoint_every: 5
+  log_every: 1

@@ -1,0 +1,20 @@
+# Native 74:116 cadence from actor4-prepare. Fixed V1-scale budgets for all arms.
+extends: ../../../../DualRep_Dual/configs/local_anchor.yaml
+data:
+  resolution: 2
+  white_background: true
+  allow_random_init: false
+joints:
+  iterations: 30000
+  subseq_iters: 6000
+  joint_gs_num: 15000
+  graph_k: 8
+  checkpoint_every: 3000
+skins:
+  budget: 120000
+  sh_degree: 3
+train:
+  iterations: 30000
+  warmup_steps: 500
+  checkpoint_every: 500
+  relocation: false
