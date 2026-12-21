@@ -119,4 +119,87 @@ $branch = "$out\m3-D-smoke"
 
 每条退出码为 0 再做下一步。共同预热期冻结位置修正，第一子步局部项的值或梯度为零可以是正常情况；之后看 gate、K、局部损失、渲染位置梯度和最终检查点。可把 D 换 A 并另给全新输出，检查同一父边界和相同帧/机位采样，不复用已经存在的输出。同一 Joints 归档可配 G/X/D-same 做配对，但先确认运行预算，不能将冒烟结果写成胜负。字段只看训练机位；仅四台内部验证用于上述分数，不能把它称为绝对表面精度。
 
-子臂只接受企划登记的同一共同预热、已验字段和雏形种子，保留优化器、调度器及 RNG；队列 Resume 不等于模型暂停再恢复。签名包含源代码和配置绝对路径，不要用候选工作树的 smoke 预热文件给原仓正式计划；从原仓发起全新配方。完整 42 帧的 Skins 字段成本、30,000 步训练、全部分组、三路真实训练数值一致性和研究真值都未测。先做资源/机械触发检查，不要用一次短训估算全量显存和耗时。
+子臂只接受计划登记的同一共同预热、已验字段和雏形种子，保留优化器、调度器及 RNG。队列 Resume 不等于模型暂停再恢复。签名包含源代码和配置绝对路径，不要用候选工作树的 smoke 预热文件给原仓正式计划。2026-12-21 已有 [42 帧 A 臂耗时记录](implementation_v2.md#m3-performance)，其余组、三路真实训练数值一致性和科研结论仍待验证。
+
+<a id="two-hosts"></a>
+
+## 五、已有 5080 队列时，如何用第二台 Windows 主机并行
+
+**适用范围**　以下是提前拿到开发结果的可选方案。2026-12-21 只在 5080 的原计划上验证过任务筛选，并在本机 CPU 核验了评分权重。尚未在 5090D 上训练、切换原队列或合并报告。若要求原队列 36 项都在同一份状态文件中成功，保持原队列运行。现有调度器不能热修改、跨机领取任务或导入外机收据。
+
+| 主机 | 建议分工 | 理由 |
+|---|---|---|
+| 5080 | 继续当前 `bind-A-safe-G`，随后完成同一骨架的 D、X、D-same。保留原六组 Motion 和五组 A-safe 绑定评分 | 五组共用实测的预热和字段，保留同环境对照 |
+| 5090D | 从本机 prepare 开始，分别重跑 Motion G、D，做各自的预热、字段、`bind-G-A` 和 `bind-D-A`，再评分 | 两个末尾的 A 指 Skins 使用 A 配方。前面的 G、D 是不同骨架，和 5080 正在跑的 `bind-A-safe-G` 不同 |
+
+旧计划记录绝对路径和文件摘要，收据还记录主机及环境。准备数据绑定源目录的设备号、文件标识，预热签名包含显卡型号。复制旧 `prep`、`state`、预热或 checkpoint 到新主机即使盘符相同也不能当作同一运行继续。参见 `v2_queue.py` 的 `signatures`、`actor4_contract.py` 的 `verified` 和 `intervention.py` 的 `branch_parents`。
+
+### 5090D 主机准备
+
+1. 使用独立 Git 工作区，复现本轮提交 `7a241323947f20cafe50123b468e44cde75b1714` 与配置。原机环境见 `outputs/bind-A-safe-A/run.json`，Python 3.12.15、PyTorch 2.7.0+cu128。独立安装环境，核实光栅器和 simple-knn 扩展可用，目标显卡为进程的 `cuda:0`。不要复制原机虚拟环境。
+2. 保留清单引用的真实绝对路径。本轮仓库在 `E:\3dgs-exp\DuoGS`，所需 V1 历史为 `output\DualRep_Dual\actor4_bass_v1_074_115\gap2_roma_init\ring4`（含 data、run/stage1）。还需要 `data\DualGS_Dataset\4K_Actor4_Bass\` 下的 `actor4_bass_v1_074_115` 数据包及 `image_white_undistortion` 原始来源。确认 `roma_init_manifest.json` 的 `source_dataset`、数据包 `manifest.json` 的 `source` 和 V1 消费清单指向实际文件。训练只读 0/24/30/60，内验只用 3/37/50/56。保留 heldout 隔离，防串用检查只取其文件身份。缺源文件时先恢复原始数据，禁止改签名或伪造目录。
+3. 评分需要本地 AlexNet 骨干和 LPIPS v0.1 权重。以下命令在第二台机器 PowerShell 中执行，先检查再生成独立计划并预览，不启动长训。使用与总入口相同的 Python 队列，避免依赖本机的 PowerShell 脚本签名策略。
+
+```powershell
+Set-Location -LiteralPath 'E:\3dgs-exp\DuoGS' -ErrorAction Stop
+$py = (Resolve-Path '.\.venv\Scripts\python.exe' -ErrorAction Stop).Path
+$s = 'plans\DualRep_Dual\experiments_v2\scripts'
+$src = 'output\DualRep_Dual\actor4_bass_v1_074_115\gap2_roma_init\ring4'
+& $py -B -c "import sys,torch,simple_knn._C,diff_gaussian_rasterization._C; sys.path.insert(0, 'plans/DualRep_Dual/experiments_v2/scripts'); from actor4_eval import optional_lpips; print(torch.cuda.get_device_name(0), optional_lpips('cpu')[1])"
+if ($LASTEXITCODE -ne 0) { throw '检查显卡、扩展和评分权重' }
+$qid = 'actor4-5090D-' + [guid]::NewGuid().ToString('N')
+$dest = Join-Path 'E:\3dgs-exp\DualRep-V2-runs' $qid
+$only = 'score-bind-G-A,score-bind-D-A,score-motion-G,score-motion-D'
+& $py -B "$s\v2.py" actor4-plan --source $src --python $py --out-root "$dest\outputs" --plan-file "$dest\plan.json" --profile development --seed 17
+if ($LASTEXITCODE -ne 0) { throw '生成计划失败' }
+$remoteArgs = @('--plan', "$dest\plan.json", '--state-root', "$dest\state", '--queue-id', $qid, '--only', $only, '--with-deps')
+$preview = & $py -B "$s\v2_queue.py" @remoteArgs --dry-run
+if ($LASTEXITCODE -ne 0) { throw '预览失败' }
+$preview | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object selected | Select-Object id, deps
+```
+
+默认选中 13 项，含一次 prepare、两组 Motion、两次预热、两次字段、两次 Binding 和四次评分。若要在 5090D 上也比较 A-safe 骨架，在上述预览前给 `$only` 追加 `,score-bind-A-safe-A,score-motion-A-safe`，共 19 项，多一次完整 Binding。在两机分开评分时，建议需要比较三个骨架的研究采用此选项。仍按报告实际标注判断可比性。
+
+确认数据、输出路径、显卡和预览后，在同一 5090D 窗口单独执行下一段才会启动长训。保留打印的运行目录和子任务日志。
+
+```powershell
+Write-Output $dest
+& $py -B "$s\v2_queue.py" @remoteArgs
+if ($LASTEXITCODE -ne 0) { throw '核查第二台机器的状态文件和失败日志' }
+```
+
+### 5080 主机如何处理已启动的 all
+
+**现在不要中断 G。** 队列连续派发任务，没有“完成当前组后暂停”开关。外机完成后本机仍会排到 G、D 骨架。先确认外机结果可用，再决定是否放弃原队列全绿。若无法对原控制台安全发送中断、无人值守或要求保留完整单机对照，让原队列跑完，外机结果只作提前参考。
+
+若选择节省时间，等本机 `bind-A-safe-D-same` 和全部所需父任务均已有 completed 收据，且当前运行项已是可放弃的重复任务（例如 `bind-G-warm`），才考虑在原前台控制台按一次 Ctrl+C。它会终止当时的子任务，丢失该次进度，原队列将留下中断记录。不要强杀、删锁、改计划或手改状态。没有可控的前台控制台时不要尝试此操作。
+
+只有原进程干净退出、锁已释放、没有 running 或未结算任务，且以下 11 项评分从未启动时，才用原机、原环境、原计划单独评分。此处刻意不传 `--with-deps`，只校验已完成的依赖，缺失就停止该项。预览仅确认选择范围，实际执行才校验收据。
+
+```powershell
+Set-Location -LiteralPath 'E:\3dgs-exp\DuoGS' -ErrorAction Stop
+$py = (Resolve-Path '.\.venv\Scripts\python.exe' -ErrorAction Stop).Path
+$s = 'plans\DualRep_Dual\experiments_v2\scripts'
+$id5080 = 'actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7'
+$home5080 = Join-Path 'E:\3dgs-exp\DualRep-V2-runs' $id5080
+$stateDir = "$home5080\state\$id5080"
+$tasks = (Get-Content "$stateDir\experiment_status.json" -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).tasks
+if ((Test-Path "$stateDir\queue.lock") -or ($tasks.PSObject.Properties.Value.status -contains 'running')) { throw '原队列仍在运行或未正常退出' }
+$localOnly = 'score-bind-A-safe-A,score-bind-A-safe-G,score-bind-A-safe-D,score-bind-A-safe-X,score-bind-A-safe-D-same,score-motion-A-safe,score-motion-Robust,score-motion-Vpres,score-motion-G,score-motion-D,score-motion-X'
+foreach ($score in $localOnly.Split(',')) {
+    $parent = $score.Substring(6)
+    if ($tasks.$parent.status -ne 'completed' -or $tasks.$score.status -notin @('pending','skipped')) { throw "先核对 $parent 和 $score" }
+}
+$scoreArgs = @('--plan', "$home5080\plan.json", '--state-root', "$home5080\state", '--queue-id', $id5080, '--resume', '--only', $localOnly)
+$preview = & $py -B "$s\v2_queue.py" @scoreArgs --dry-run
+if ($LASTEXITCODE -ne 0) { throw '预览失败' }
+$preview | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object selected | Select-Object id
+```
+
+核对只有 11 个 `score-*` 后，单独执行 `& $py -B "$s\v2_queue.py" @scoreArgs`。保留中断和失败记录，检查每项状态与退出码。不会恢复被中断的模型，也不会给原队列补齐外机收据。
+
+### 分机留档
+
+分别保留两边的计划、状态、日志、模型和完整评分目录。每台机器可用第四节的 `actor4_eval.py report`，每个评分目录单独传一次 `--scores`。需要一张索引表时，将外机完整评分目录复制到独立目录，再用同一命令显式列出两机结果并指定全新 `--out`。同时标注机器、队列 ID 和未跑项，重复的 Motion 分开列出。汇总只检查传入的评分，不能据此声称原 36 项全部完成。
+
+检查 `summary.json` 的 `pairwise_controls`。输入签名、训练环境和评分环境参与分组，跨机结果可能标为 `not_comparable`。不同骨架即使配方相同也可能只有 `same_recipe_only`。不能将跨机成绩直接作差或合并平均。
