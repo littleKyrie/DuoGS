@@ -3,6 +3,9 @@ import hashlib
 import io
 import json
 import math
+import os
+import time as clock
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +19,7 @@ from .inputs import child
 
 class BindingRuntime:
     def __init__(self,evidence,group,gate,run,config,traj,*,inputs_hash,warm_sha,expected_field_index,route="F_M",
-                 alpha=.5,conservative=False,radius_multiplier=2.):
+                 alpha=.5,conservative=False,radius_multiplier=2., cache_mib=None, mapping_frames=None):
         if group not in GROUPS or gate not in GATES or route not in ROUTES or type(conservative)!=bool:
             raise ValueError("Unknown M3 variant")
         if (not 0<=alpha<1 or not math.isfinite(radius_multiplier) or radius_multiplier<=0 or
@@ -41,9 +44,37 @@ class BindingRuntime:
         self.multiplier,self.traj = radius_multiplier,traj
         self.step = idx["warm_step"]
         self.model=None
+        # Operational knobs only: no change to signed scientific hyperparameters.
+        # 0 MiB preserves the historical one-frame path, useful for replay.
+        self.cache_mib = self._budget(cache_mib, "DUALREP_BINDING_CACHE_MIB", 0)
+        self.mapping_frames = self._budget(mapping_frames, "DUALREP_BINDING_MAPPING_FRAMES", 0)
         self.cache = None
+        self.frame_cache = OrderedDict()
+        self.cache_used = self.cache_peak = 0
+        self.profile = Counter()
+        self.profile_calls = Counter()
+        self.profile["hits"] = self.profile["misses"] = 0
+        self.active_entry = None
         self.log_every=max(1,config.train.log_every)
         self.final_step=config.train.iterations
+
+    @staticmethod
+    def _budget(value, name, default):
+        value = os.getenv(name, str(default)) if value is None else value
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a nonnegative integer")
+        return value
+
+    def _mark(self, name, start):
+        self.profile[name] += clock.perf_counter()-start
+        self.profile_calls[name] += 1
+
+    def cache_report(self):
+        return dict(operator_cache_mib=self.cache_mib, mapping_cache_frames=self.mapping_frames,
+                    retained_frames=len(self.frame_cache), retained_peak_bytes=self.cache_peak,
+                    counts=dict(self.profile_calls), times_and_hits=dict(self.profile))
 
     def attach(self,model):
         if self.model is model:
@@ -65,11 +96,20 @@ class BindingRuntime:
                     p.radius.copy_(desired)
             elif not torch.equal(p.radius,desired):
                 raise ValueError("Unrecognized radius in U checkpoint")
+        if self.mapping_frames:
+            # LocalMapping contains CPU-only deterministic, frozen frame mappings.
+            # Never use an unbounded option or change the signed neighbor recipe.
+            p.mapping.cache.capacity = min(len(self.records), self.mapping_frames)
         self.model=model
+        if self.cache_mib or self.mapping_frames:
+            print("Binding operational cache: "+json.dumps(self.cache_report()), flush=True)
 
     def _frame(self,p,f):
         r = self.records[f]
+        start = clock.perf_counter()
         mapping = p.mapping.get(f)
+        self._mark("mapping_get_s", start)
+        start = clock.perf_counter()
         # Mapping is CPU-only: compare concrete neighbor/owner/transport layout
         # rather than assuming shape, identity count, or a shared timestamp is enough.
         if mapping_hash(mapping)!=r["map_hash"]:
@@ -79,16 +119,37 @@ class BindingRuntime:
         validate_ownership(owners,refs,self.traj.count,self.traj.frames)
         # Cached tensors already derive from bytes authenticated on the cache miss.
         # Disk replacements do not change the active cached frame.
+        self._mark("mapping_owner_hash_s", start)
+        if self.cache_mib and f in self.frame_cache:
+            entry = self.frame_cache[f]
+            self.frame_cache.move_to_end(f)
+            if not np.array_equal(owners,entry["owners"]) or not np.array_equal(refs,entry["refs"]):
+                raise ValueError("Owner/reference changed")
+            if entry["result"][0][0].device != p.offset.device or entry["result"][0][0].dtype != p.offset.dtype:
+                raise ValueError("Model device or dtype changed inside Binding run")
+            self.profile["hits"] += 1
+            self.active_entry = entry
+            self.audit_source = entry["source"]
+            self.audit_pair = entry["pair"]
+            self.cache = (f,entry["owners"],entry["refs"],entry["result"])
+            return entry["result"]
         if self.cache is not None and self.cache[0]==f:
             if not np.array_equal(owners,self.cache[1]) or not np.array_equal(refs,self.cache[2]):
                 raise ValueError("Owner/reference changed")
+            self.profile["hits"] += 1
             return self.cache[-1]
+        self.profile["misses"] += 1
         path=child(self.root,r["file"])
         if r["file"]!=f"frame_{f}.npz":
             raise ValueError("Binding frame path mismatch")
+        start = clock.perf_counter()
         blob=path.read_bytes()
+        self._mark("field_read_s", start)
+        start = clock.perf_counter()
         if hashlib.sha256(blob).hexdigest()!=r["sha256"]:
             raise ValueError("Binding frame file mismatch")
+        self._mark("field_sha_s", start)
+        start = clock.perf_counter()
         with np.load(io.BytesIO(blob),allow_pickle=False) as a:
             if any(a[name].dtype.kind not in "iu" or a[name].shape!=owners.shape
                    for name in ("owner","reference","skin_id","generation")):
@@ -103,8 +164,13 @@ class BindingRuntime:
             g=gate_value(self.gate,a["mapping_valid"],a["joint_valid"][owners],a["skin_valid"],
                          a["joint_n"][owners],a["skin_n"],qj,qs,a["skin_r"],
                          (qj<LOW_SUPPORT_Q)&(qs<LOW_SUPPORT_Q) if self.low else None)
-            t=mapping.offset_transform.numpy()
+            # Copy this input so a cached operator never aliases a mutable mapping.
+            t=mapping.offset_transform.numpy().copy() if self.cache_mib else mapping.offset_transform.numpy()
+            self._mark("field_unpack_gate_s", start)
+            start = clock.perf_counter()
             b,k,extra=build_operators(fj,fs,t,g,self.group,self.alpha)
+            self._mark("numpy_operator_s", start)
+            start = clock.perf_counter()
             # X uses the same T, gate and eigenvalue handling as the actual X arm.
             # Capture counterfactuals only for logged steps (including cache hits).
             self.audit_source=(fj,fs,t,g)
@@ -115,8 +181,38 @@ class BindingRuntime:
                        separated_fraction=float(extra["separated"].mean()),
                        valid_mapping_fraction=float(a["mapping_valid"].mean()),
                        dual_low_fraction=float(((qj<LOW_SUPPORT_Q)&(qs<LOW_SUPPORT_Q)).mean()))
+        self._mark("operator_stats_s", start)
+        start = clock.perf_counter()
         result = ([torch.as_tensor(v,dtype=p.offset.dtype,device=p.offset.device) for v in (b,k,g,t)],stats)
-        self.cache = (f,owners.copy(),refs.copy(),result)
+        self._mark("tensor_transfer_host_wall_s", start)
+        owned, reference = owners.copy(), refs.copy()
+        self.cache = (f,owned,reference,result)
+        self.active_entry = None
+        if self.cache_mib:
+            # Conservative retained-byte count: source arrays + ready tensors +
+            # a full two-counterfactual reserve (regardless of operator aliasing).
+            # The single active frame remains mandatory even if the user chooses
+            # an undersized budget. Additional cached entries always fit.
+            size = (owned.nbytes + reference.nbytes
+                    + sum(v.nbytes for v in self.audit_source)
+                    + sum(v.numel()*v.element_size() for v in result[0])
+                    + 2*result[0][1].numel()*result[0][1].element_size())
+            budget = self.cache_mib*1024**2
+            if size > budget:
+                # Do not retain smaller old frames on top of one oversized
+                # mandatory active frame.
+                self.frame_cache.clear()
+                self.cache_used = 0
+            else:
+                while self.frame_cache and self.cache_used + size > budget:
+                    _, old = self.frame_cache.popitem(last=False)
+                    self.cache_used -= old["size"]
+                entry = dict(owners=owned, refs=reference, result=result,
+                             source=self.audit_source, pair=None, size=size)
+                self.frame_cache[f] = entry
+                self.cache_used += size
+                self.cache_peak = max(self.cache_peak,self.cache_used)
+                self.active_entry = entry
         return result
 
     def _append(self,name,record):
@@ -154,6 +250,7 @@ class BindingRuntime:
                 # plus Add for that control; unchanged dimensionless local for U.
                 raw_grad=2*local_weight*deriv/len(z)*(1-z*z)/math.sqrt(3)
                 if self.audit_pair is None:
+                    audit_start = clock.perf_counter()
                     fj,fs,mt,mg=self.audit_source
                     both=[]
                     for arm in ("D","X"):
@@ -161,6 +258,9 @@ class BindingRuntime:
                             build_operators(fj,fs,mt,mg,arm,self.alpha)[1],device=z.device,dtype=z.dtype)
                         both.append(op)
                     self.audit_pair=both
+                    if self.active_entry is not None:
+                        self.active_entry["pair"] = both
+                    self._mark("audit_operator_s", audit_start)
                 audit=directional_audit(z,*self.audit_pair,increment,local_weight)
                 ratio=(state.xyz-state.baseline_xyz).norm(dim=1)/p.radius[:,0]
                 # Compare adjacent-frame residuals at identical z, not consecutive
@@ -199,6 +299,8 @@ class BindingRuntime:
                 self._offset_hook.remove()
                 self._offset_hook=None
             self._offset_hook=p.offset.register_hook(total_grad)
+        if self.step == self.final_step and (self.cache_mib or self.mapping_frames):
+            print("Binding operational cache final: "+json.dumps(self.cache_report()), flush=True)
         return terms
 
     def post_backward(self,model):

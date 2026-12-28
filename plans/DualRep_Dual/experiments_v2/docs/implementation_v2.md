@@ -4,6 +4,20 @@
 
 | 编号 | 日期 | 范围 | 影响、证据与恢复 |
 |---|---|---|---|
+| V2-C014 | 2026-12-28 | [性能](d010_performance.md) · [恢复](d010_resume.md) · [调度](d010_scheduling.md) | 仅后续训练。可选有界缓存，实际 CUDA 短重放 25.25→9.77 s（非整场训练）；新协议的五类训练入口经 5080 隔离短测可在同目录重复恢复；已完成结果复用重查实际依赖，评分不自动拉训练。CPU 基线 177/177，最终 199/199 通过。未改 V2-D011 的科研终点、原训练及原评分。 |
+| V2-D011 | 2026-12-28 | [统一评测、归档与复算](results_v2.md) | 复用 8 份本机分数，在同一 5080 实评 5 个终点；13 组共 2,184 行。Linux 168 张 PNG 的训练 RGB 全量一致。20 份分析文件重建逐字节一致；本机 A/G 终点各取 3 帧 × 4 开发机位重渲染，4 项指标最大绝对差均为 0。签名与训练历史未改。 |
+| V2-D010 | 2026-12-28 | [三机收包检查与评测交接](actor4_direction_runbook.md#actor4-handoff) | 两包保留原件并已解压。CPU 核验 5 个终点与关联产物，复核 5080 的 8 份和 5090D 的 4 份评分包。尚未执行本地跨机补评。记录第一轮清理与后续保留范围，无算法改动。 |
+| V2-D009 | 2026-12-28 | [三机回传与评分范围](actor4_direction_runbook.md#actor4-return) | 5080 用 `actor4_eval_report.read_scores` 核验 `../DualRep-V2-runs/actor4-5080-retry-20261222/score-*` 的 6 组 Motion 和 A-safe 下 A、G 两组 Binding。每份 168 行，均有 LPIPS，无空前景。Windows 打包排除规则用模拟目录验证。两机文件待接收，未补评。无算法修改。 |
+| V2-C013 | 2026-12-23 | V2 输入文件 SHA-256 兼容修复 | [Linux 首次准备失败与重试](#linux-hash)。服务器已完成数据准备，共同预热已记录第 1 步。 |
+| V2-C012 | 2026-12-23 | Linux 共用预热、并行启动 D、X 和 D-same | [传输包及验证范围](#linux-binding)。CPU 导入与调度模拟通过，Linux 实跑待确认。 |
+| V2-D008 | 2026-12-23 | 后续批处理的无人值守续训约定 | [适用范围与验收](#batch-auto-resume)。补充 D006、D007，现有队列不变。 |
+| V2-C011 | 2026-12-23 | 手动 Binding 进程监控与自动续训 | [实现与验证](#binding-watch) · [5080 命令](actor4_direction_runbook.md#binding-watch)。独立脚本，默认只读。 |
+| V2-D007 | 2026-12-23 | 固定分组输出与原地续训 | [后续目录约定](#fixed-output)。补充 D006，当前实验沿用原入口。 |
+| V2-D006 | 2026-12-22 | 确立跨版本实验工程准则 | [分工与适用范围](#experiment-workflow-decision)。本轮结束后执行，仅更新文档。 |
+| V2-C010 | 2026-12-22 | 撤回 C009，独立工作区补跑 | [5080 补跑记录](#actor4-isolated)。开发分支恢复原始校验，旧队列与 5090D 保持不动。 |
+| V2-C009 | 2026-12-22 | Binding 跨 Git 提交复用共同预热 | [兼容范围、验证与 D-same 命令](#binding-revision)。训练和评分协议不变。 |
+| V2-C008 | 2026-12-22 | Windows 只读状态检查、单项恢复约定、追加 X 与 D-same 中断记录 | [检查命令与验证](#actor4-monitor)。未更改训练和队列。 |
+| V2-C007 | 2026-12-22 | Actor4 单项 Binding 续训与 D 崩溃定位 | [转储证据、CPU 复核与续训命令](#actor4-resume-child)。不修改在跑队列，GPU 恢复待验证。 |
 | V2-D005 | 2026-12-21 | Actor4 开发队列进度与 M3 性能核查 | [耗时证据和下一轮必查项](#m3-performance) · [双机操作选项](actor4_direction_runbook.md#two-hosts)。只更新文档，未切换队列或修改训练。 |
 | V2-C006 | 2026-12-18 | C005-R4 独立审核返修：M2 共同状态与图、评分环境、队列状态及科学产物验收、M3 同状态新增梯度、分阶段入口 | 原方案与默认训练损失不变；参见本页 C006 说明及[手册](actor4_direction_runbook.md)。 |
 | V2-D001 | 2026-12-16 | 新建本目录 [研究计划](plan_v2.md)、[方法推导](method_v2.md)、[实验协议](experiments_v2.md) 与本文 | 文档设计和静态审查。未修改训练源码、配置、损失、梯度或 checkpoint，未执行测试、训练或评测。源码参照 `e1328ff367fa98ed3a69bdfe1f5dfa3d79b1ec40`；文档以实际 Git diff / 后续提交追踪。 |
@@ -16,6 +30,28 @@
 | V2-C004 | 2026-12-18 | 两个真实 MV-Kubric val 场景、GT 只读分层、手动训练入口 | 已核验全帧准备与两帧 CUDA 链；正式评分、严格恢复等价和科研假设仍未通过。见下方 C004 记录及[操作手册](m0_m1_runbook.md)。 |
 
 **工程实测，不等于科研验证。** Actor4 已进入 M2、M3 开发实验，M4 尚未开展。修改前先查本表及对应章节，后续按验收批次追加，不覆盖旧结论。独立文档另用 `V2-Dxxx`，均与方案编号、文件格式版本和 Git 提交分开。
+
+<a id="linux-hash"></a>
+
+### V2-C013 · Linux 首次准备失败与 SHA-256 兼容修复（2026-12-23）
+
+服务器 `output/DualRep_Dual/v2/actor4_bass_074_115/logs/batch.log` 的 10:02:16 批次在读取 `init_evidence.json` 的校验值时出现 `AttributeError: module 'hashlib' has no attribute 'file_digest'`，尚未启动预热。将 `DualRep_Dual/v2/inputs.py` 的 `sha` 改为复用 `DualRep_Dual.utils.io.file_hash`，仍按原始字节计算 SHA-256。训练参数、校验规则和传输包不变。
+
+本机 CPU 进程中移除该接口后，初始化记录和第 74 帧骨架文件的摘要与直接计算一致。在临时目录执行 C012 的 `prepare`，42 帧导入、A-safe 轨迹完整性与签名检查通过。回退只需还原该文件的 `sha` 定义，缺少该接口的解释器会再次失败。
+
+服务器 10:23:02 重试的 `logs/batch.log` 中有两次抢锁失败，随后记录了 42 帧与共享骨架准备完成。后台主进程 126844 已拉起预热子进程 126981。10:28:35 的 `nvidia-smi` 未显示 GPU 进程，10:34:05 的快照已在 GPU 0 上看到同一子进程。`logs/warmup.log` 已记录 `step=1 frame=112 loss=0.052881`。共同预热和字段生成均在 GPU 0 顺序执行，两项成功后才会启动三卡分支，尚未确认分支启动。
+
+<a id="linux-binding"></a>
+
+### V2-C012 · Linux 上共用 A-safe 骨架的三组对照（2026-12-23）
+
+为避免本机反复中断耽误 D、X、D-same 的比较，三组计划共用 Linux 重新生成的预热和冻结字段。机器默认路径与各自恢复方式只维护在 [experiment_hosts.py](../../experiment_hosts.py)。本轮手动入口为 [linux_binding.py](../scripts/linux_binding.py)，直接调用服务器项目中的 V2 单项训练命令。用户在预热前自行启用 fused-SSIM，并在本批结束前保留同一代码与配置。与此前未融合的 A、G 比较时披露预热和环境差异，按评测报告的可比性分组解读。
+
+**数据来源。** 主仓库 `output/DualRep_Dual/v2/actor4_linux_kit.zip` 包含启动器、设备配置和 `assets/`。使用原队列 `actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7/outputs/` 下的 `motion-A-safe/` 骨架归档、逐帧记录及来源清单，`prep/` 的输入与相机清单、训练图像像素摘要，以及原 V1 ring4 的 RoMa 点云、标定、生成与消费记录。保留包内原始清单。Linux 从本机原图取 74–115 帧的 0、24、30、60 号相机，开发和留出图片只核对文件身份。重新生成输入后核对像素、标定、初始点云与帧序列。骨架张量不变，派生清单更新路径和输入摘要，用 `imported_from` 保留原训练来源。没有重新训练 Joints。
+
+**运行。** 包在服务器项目根目录解压后，执行 `python3 actor4_linux_kit/linux_binding.py start`，用 `python3 actor4_linux_kit/linux_binding.py status` 查看进度。结果位于 `output/DualRep_Dual/v2/actor4_bass_074_115/`，共享输入与骨架在 `shared/`，训练输出在 `binding/A-safe/`，总日志与分组日志在 `logs/`。一次 500 步预热和字段生成成功后才启动三组。各组独立退出，本轮 Linux 不自动续训或评分。停用该入口不影响原批次。
+
+**验证范围。** 在本机临时目录用真实输入通过 42 帧、168 张训练图像、骨架与父项记录的 CPU 导入核对。本地 `DualRep_Dual/tests/test_v2_linux_binding.py` 三项模拟测试覆盖后台启动参数、一次预热与并发分卡、已完成组跳过及单组失败隔离。服务器上的断开连接、CUDA 训练和最终指标均未验证。
 
 <a id="m3-performance"></a>
 
@@ -36,6 +72,60 @@
 1. 在隔离副本和临时目录重放有代表性的帧序列，记录配置、硬件、采样顺序、缓存命中率、CPU 分段时间、CUDA 事件耗时和显存峰值。按仓库约定先做 CPU 合成测试，GPU 调试限制在 5–50 步。把首次编译、常规步、日志步和保存开销分开。另查 PyTorch 临时缓存目录权限及是否重复编译。
 2. 优先计时 `DualRep_Dual/v2/binding_runtime.py` 的 `_frame`。当前仅缓存最近一帧，换帧时会读取并校验字段、解压数组，再由 `binding.py` 的 `build_operators` 执行批量矩阵分解。分别测算这些步骤、主机到显卡复制、同步、渲染和反传，确认主要开销后再决定是否缓存已验证的逐帧算子。不得跳过完整性或归属检查。
 3. 固定同一硬件、骨架、预热、字段、随机序列和配置进行前后对照。保持 ring4 的 RoMa 初始化、训练机位 0/24/30/60、半分辨率、12 万图元、原损失、训练 LPIPS 与回收关闭。对比每步中位数和第 95 百分位、峰值内存及显存，核对采样、损失、梯度和参数更新。核心数学或梯度变更另做合成数值测试与独立审查。若出现差异、异常或无加速，保留记录并退回基线。短跑不能代替完整预算复验。
+
+<a id="m3-ssim-stability"></a>
+
+**2026-12-23 补充 · SSIM 实现与 Windows 稳定性（待验证）。** 用户回忆，本机重装前在 Win11 跑 3DGS 正常，重装为 Win10 后跑原版 DuoGS 也遇到异常。将融合版 SSIM 换成 Python/PyTorch 实现后，体感异常频率下降。用户另报 Win11 的 5090D 训练至约 16,000 步尚未遇到同类问题，未在本机核验远端日志。机器、系统和任务不同，不能据此判定 Win10 特有或三项中断同源。
+
+本机 5080 使用 Win10 22H2（19045）。本轮工作区 `7a24132` 的 `utils/loss_utils.py` 已设 `USE_FUSED_SSIM = False`，仍尝试导入扩展。原版 `train.py` 和 `DualRep_Dual/skins/trainer.py` 都调用 `fast_ssim`。非融合路径对 CUDA 图像仍用 GPU 执行 PyTorch 卷积。D 在此配置下仍出现过 OpenBLAS 访问冲突，X 与 D-same 的异常没有同源证据。
+
+下次性能核查时，在隔离副本用相同输入、权重、精度和采样对比两种实现，先核对损失及梯度，再比较前反向耗时、显存和单位时间完成的有效训练步数。单独记录实际调用路径、扩展来源、故障模块与恢复损耗。短跑只用于核对数值与速度，稳定性按后续同条件长训的累计运行时间和故障次数判断。本轮保持原实现和评测口径。
+
+<a id="experiment-workflow-decision"></a>
+
+### V2-D006 · 后续实验的工作区与职责划分（2026-12-22）
+
+本轮曾因开发分支的文档提交变化，导致旧预热无法直接分叉。C009 的临时兼容改动还会改变原队列已记录的源码哈希。C010 已撤回改动，改用[独立工作区补跑](#actor4-isolated)。据此将[跨版本实验工程准则](../../../../AGENTS.md#experiment-workflow)写入仓库约定，适用于本轮结束后的 V2 补充实验及后续版本。
+
+批处理负责固定代码与生效配置，复用本机主仓库的 `.venv`，不增加虚拟环境检查。后续脚本验收时，确认同一单项命令能用于批量执行和独立补跑，训练中断可从最近完整断点恢复，已有模型或评分可直接用于评测或汇总。开发分支上的文档更新不应影响这些操作。
+
+本次仅更新约定。C010 仍引用原配置的绝对路径，当前批次继续沿用原配置和既有校验。后续批处理应自行保存配置快照，避免继续读取开发目录中会变化的配置。
+
+<a id="fixed-output"></a>
+
+### V2-D007 · 固定分组输出与原地续训（2026-12-23）
+
+本轮 D 多次恢复后，模型、评分和训练日志分散在多个目录，汇总还需识别重算的步骤。根据[仓库输出约定](../../../../AGENTS.md#experiment-output)，后续 V2 补充实验统一写入主仓库的 `./output/DualRep_Dual/v2/`。即使从隔离工作区执行或更新工作区，监控与评测也能沿用同一位置。以下为目录示例。
+
+```text
+output/DualRep_Dual/v2/actor4_bass_074_115/
+├── prepare/
+├── motion/A-safe/
+├── binding/A-safe/
+│   ├── warmup/
+│   ├── field/
+│   └── D/
+│       ├── run.json
+│       ├── stage2/checkpoints/
+│       ├── stage2/train_log.jsonl
+│       └── logs/
+├── scores/
+└── reports/
+```
+
+例如 D 从第 8,500 步恢复，仍在 `binding/A-safe/D/` 内从第 8,501 步继续。分次保留控制台日志与失败记录，曲线中每步只保留有效分支的一条记录。后续入口验收时核对连续两次中断后目录保持不变，单项评分和汇总无需手动合并重启目录。
+
+本次记录工程决定，未更改现有运行逻辑。C010 的 `resume_binding` 仍要求全新输出目录，已有模型和检查点保留原路径。当前批次见[已有结果来源索引](#actor4-5080-sources)。
+
+<a id="batch-auto-resume"></a>
+
+### V2-D008 · 后续批处理默认支持无人值守续训（2026-12-23）
+
+本轮 D 多次中断后需要人工发现并重新启动，空闲时间会延长整批实验。后续批处理负责等待训练子进程退出，保存退出码、日志和恢复来源。遇到可恢复中断，复用单项训练已有的恢复命令，在同一分组目录从最近完整断点继续。正常完成后才启动依赖它的任务。批处理只在自身运行期间负责恢复，不增加 Windows 重启处理或常驻服务。
+
+**后续验收。** 用临时短任务模拟中断，检查批处理能自动接续、有效步数不重复、完成后下游只执行一次。若同一断点反复失败且没有进展，暂停该项并让独立任务继续。用户主动停止或确认出现无效数值时不自动重试。
+
+本次只更新工程约定。C011 是当前手动 Binding 子组的独立工具，已有 `run_v2_all.ps1` 未接入该流程。
 
 ### V2-C001 工程记录
 
@@ -222,3 +312,207 @@ V3/H6 将来可在**独立只读分析**中按身份连接不同帧，统计再�
 - M3 提供共同 A 预热签名、同帧双层证据与替换正则。直接获准后补专项单测和三帧单卡短测。共同预热第 5 步冻结，A、D 子臂均走第 6–10 步，采样相同，优化器与调度状态可追溯；A 的有效 K 为零，D 非零并记录实际梯度。真实烟测来源相同且均为强强分层，不支持互补性或真值改善结论。R4 封签返修使读取物绑定到通过摘要校验的同一字节，明确拒绝错误 owner、代次、字段及共同预热；补测详细证据与版本对账见交接。
 - Actor4 内部评测限定四台独立开发机位。M2-D 的首帧试跑得到 4 张新视角结果，验证的是评分入口，不是 M2 效果。未请求 LPIPS 不补零。完整开发、公开泛化、正式留出、H4a、真值几何、M4/V3 均未完成。
 - 调度不进入模型代码。原生、单阶段 PowerShell 与总队列比较了实际 M1-A 与 M2-D 预览 argv；未声称真实训练逐位相同。失败、首次 Windows 资源锁错误、返修和独立复核按本地交接保留。回退以起始磁盘签名与 C005 逐文件记录为准，不恢复旧的实验输出或 Git 状态。
+
+<a id="actor4-restart"></a>
+
+### 2026-12-22 · Actor4 两台主机中断记录
+
+**5090D，Windows 更新后待重启。** 用户提供的队列 `actor4-5090D-6060b1a5998c443da3a50c4827d4e074` 已完成准备、Motion G/D、G 预热和字段，`bind-G-A` 最后记录为第 3,200 步。用户复核的 `prepare` 收据、产物、执行程序一致，环境差异为 Windows 11 构建号 26100 → 26300。此前将该字段与任务上下文整体比较，预览在准备阶段停止。没有证据表明此次更新改变了指标。
+
+在原主机仓库根目录运行 [restart_v2_5090d.ps1](../scripts/restart_v2_5090d.ps1)。默认预览，`-Start` 重新核验并发起新队列。只有同一 Windows 系列构建号变动且其余核验通过时，才将原准备数据与两组冻结骨架按原收据哈希作为新计划的外部输入。核验覆盖原任务签名、产物、Motion 归档、代码及环境。原生绑定入口要求预热与子组环境一致，因此 G 从预热第 1 步开始，重新生成字段，再跑两组绑定与四项评分，合计 10 项。保留旧目录、锁与中断记录，在新目录的 `source.json` 记录两个系统版本及复用来源。完全相同环境下可复用原预热与字段（8 项），`-Fresh` 显式重建全部 13 项。脚本已通过 PowerShell 语法和 CPU 合成分组、路径、收据及异常分支检查，尚未在 5090D 上验证恢复成功。
+
+**5080，独立故障。** 仓库同级 `DualRep-V2-runs/actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7/` 下的 `state/<队列ID>/experiment_status.json` 显示 `bind-A-safe-G` 已完成。北京时间 09:50:11，`bind-A-safe-D` 退出码 3221225477（`0xC0000005`），子目录 `fe259e9b196f478687fa708e49b6b4e8/stdout.log` 最后记录第 7,200 步，末个已落盘检查点为 `outputs/bind-A-safe-D/stage2/checkpoints/step_007000.pt`。Windows 应用程序错误报告 `a81921c7-4311-411e-9e5c-c1a076580f55` 将故障定位到 NumPy 的 OpenBLAS DLL，偏移 `0x3023a6`。保留 `F:\DuoGS_crashdumps\full_dump_run_01\python.exe.36948.dmp`，底层原因待查。X 组继续执行。D 仍需单独补跑，不能按完整对照汇报。
+
+<a id="actor4-resume-child"></a>
+
+### V2-C007 · 5080 的 D 故障和单项 Binding 续训（2026-12-22）
+
+**故障位置。** 上述 5080 队列的全量转储中，PID 36948、线程 35420 在 `train_skins` 第 7,238 步处理帧 92、机位 `0.png`。调用依次经过 `BindingRuntime.regularize → _frame → build_operators → np.linalg.eigh(direct)`，见 [binding.py 第 61 行](../../../../DualRep_Dual/v2/binding.py#L61)。故障指令属于 NumPy 自带的 OpenBLAS（`ddot_k_PRESCOTT+0x116`），读地址 `0x25affbec000` 超过已映射区间。Windows 应用程序事件 1000 记录于 09:49:33，队列稍后记录子进程退出。日志每 100 步打印一次，7,200 是最后一行。不能据此归因于显存耗尽、数据坏帧、Windows 更新或 D 的算法。
+
+**复核证据。** 从转储取出的 120,000 个 3×3 双精度矩阵均有限且对称，连续字节 SHA-256 为 `6be7ab2fecf6e65457fed1c30c54191e384ca443575b31788937574aa43e1308`。用第 7,000 步检查点和原冻结字段重建帧 92 的 D 矩阵，哈希相同。依据 Python 随机状态回放，7,100 和 7,200 步分别命中日志的 93/24 和 90/30，7,238 步命中转储的 92/0。原 OpenBLAS Prescott 内核（线程设置 24）和隔离进程中的 Haswell 内核（线程设置 1）各调用 10 次特征分解均通过，最大重建绝对误差均为 `2.7755575615628914e-17`。未复现原生访问异常，尚不能确认底层诱因或宣称已修复。
+
+**排查优先级（V2-C008 更新）。** 记录必要证据后优先从断点恢复，不把 OpenBLAS 底层修复列为实验前置。若同一位置重复中断、无法推进或影响结果可信度，再做专项排查。保留每步性能核查计划，关注谱校验、重复分解和字段读取。
+
+**恢复边界。** 普通 Skins 已在 [trainer.py](../../../../DualRep_Dual/skins/trainer.py) 保存并恢复全状态。V2 的普通 `train --resume` 与显式干预走不同入口。[intervention.py](../../../../DualRep_Dual/v2/intervention.py) 要求干预从共同预热分叉，原 `binding-train` 没有子分支续训参数。[队列](../scripts/v2_queue.py) 复用已验收产物，保留失败尝试。仅把失败项重发给普通训练入口会丢失绑定干预或触发签名不符。
+
+新增独立 Python 命令 [resume_binding](../scripts/resume_binding)，仅处理已有完整检查点的 Actor4 Binding 子组。原队列、训练循环、损失、梯度、配置和检查点格式均未修改。入口文件单独计算 SHA-256 纳入新运行签名，不变更在跑队列签名所覆盖的 Python 模块。核对原运行、模型、Adam、调度器、随机状态、配置、骨架和字段。允许训练源文件逐字节相同的 Git 修订及同系列 Windows 构建号变化，原值和新值均留痕。执行前复验原始图像、GPU 环境及设备数量。源目录只读，另建输出，四份日志仅继承至断点，恢复绑定计数与原梯度钩子。新记录包含来源与新代码指纹，评分工具会区分训练代码。耗时记录仅覆盖本次续跑。续跑结果单列，不补写旧队列成功收据，也不能直接宣称与不中断训练严格等价。
+
+在本机仓库根目录使用下面的 PowerShell 命令。默认仅 CPU 预检，不创建目标目录。
+
+```powershell
+$base = 'E:\3dgs-exp\DualRep-V2-runs'
+$old = "$base\actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7\outputs"
+$ck = "$old\bind-A-safe-D\stage2\checkpoints\step_007000.pt"
+$dst = "$base\bind-A-safe-D-resume-$(Get-Date -Format yyyyMMdd-HHmmss)"
+$cli = '.\plans\DualRep_Dual\experiments_v2\scripts\resume_binding'
+.\.venv\Scripts\python.exe -B $cli --resume $ck --out $dst
+```
+
+确认原队列已经退出且显卡空闲后，保留以上变量，单独运行以下命令。第一个优化步为 7,001，目标为 30,000。再次中断时，把 `$ck` 指向续跑目录中最新完整的 `stage2\checkpoints\step_*.pt`，重新生成一个未使用的 `$dst`。如新目录尚未保存检查点，沿用上一次源检查点。自定义目录的首轮恢复可同时指定 `--archive`、`--warmup` 和 `--field`。Motion、共同预热、评分不使用此命令。
+
+```powershell
+.\.venv\Scripts\python.exe -B $cli --resume $ck --out $dst --run
+```
+
+续训成功并保存末步后，使用新运行目录和新评分目录单独内验。沿用原计划的 LPIPS、相机与共享父项。
+
+```powershell
+.\.venv\Scripts\python.exe -B .\plans\DualRep_Dual\experiments_v2\scripts\actor4_eval.py score `
+    --inputs "$old\prep\train" --source ".\data\DualGS_Dataset\4K_Actor4_Bass\actor4_bass_v1_074_115\ring8" `
+    --run $dst --joints "$old\motion-A-safe\stage1\joints" --warmup "$old\bind-A-safe-warm" `
+    --field "$old\bind-A-safe-field" --checkpoint "$dst\stage2\checkpoints\step_030000.pt" `
+    --lpips --out "$dst-score"
+```
+
+**验证范围。** 本机 `step_007000.pt` 的 SHA-256 为 `e2b4396ca85218285463dcb2eb4d798bf1d08843b699e18ddfb96e9c951514f5`。CPU 实读通过，9 组 Adam 状态、调度器第 7,000 步、45 个浮点张量均已核查。另在临时目录用真实训练图像核验与 CPU 模拟恢复，保留原随机状态，在同一步另存并再次通过预检。该模拟替代了 GPU 环境检查和训练调用，没有更新参数。项目虚拟环境 CPU 测试 165 项中 164 项通过，1 项因缺少 pwsh 跳过，含本地新增 4 项测试。未启动正式续训，尚未验证 GPU 跨越故障步或最终评分。
+
+<a id="actor4-monitor"></a>
+
+### V2-C008 · Windows 训练中断识别与恢复优先级（2026-12-22）
+
+**长期约定。** 用户此前在 Windows 遇到类似原生访问异常，在自己的 Linux 3090 服务器上未观察到同类问题。这是使用经验，尚未确定系统层根因。优先在 5080、5090D 做实验。引入 resume 的重要目的就是减少偶发故障带来的重算。已写入[仓库约定](../../../../AGENTS.md)。今后新增长训练任务需明确单项恢复路径，包括消融分支。当前 `resume_binding` 仅适用于有完整子组断点的 Binding。Motion 干预入口的单项续训仍待补齐。
+
+**5080 追加记录。** 同一队列三个子进程均返回 `3221225477`。以下模块来自 Windows 应用程序事件 1000，工作进程 PID 可与各自 `stderr.log` 的缓存临时文件名核对。队列记录的虚拟环境启动器 PID 可能不同。
+
+| 子组 | 事件时间（北京时间） | 进程及故障模块 | 恢复依据 |
+|---|---|---|---|
+| D | 09:49:33 | 36948，OpenBLAS | 7,000 步 CPU 预检通过 |
+| X | 14:54:00 | 23288，torch_cpu.dll | `outputs/bind-A-safe-X/stage2/checkpoints/step_004500.pt` CPU 预检通过，下一步 4,501 |
+| D-same | 15:06:33 | 3172，OpenBLAS | 最后日志 600 步，未生成子组断点。复用 `outputs/bind-A-safe-warm/warmup.json` 所指 500 步及原 field，在新目录从 501 步运行原分支 |
+
+**5090D 检查。** 将 [check_v2_status.ps1](../scripts/check_v2_status.ps1) 和 [resume_binding](../scripts/resume_binding) 同步到同一脚本目录。在仓库根目录另开 PowerShell，运行以下命令。去掉 `-WatchSeconds 60` 仅检查一次。默认锁定启动时最近更新的 5090D 队列，核对顶部队列号。可用 `-QueueId` 指定其他队列。Ctrl+C 仅停止此监控窗口。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plans\DualRep_Dual\experiments_v2\scripts\check_v2_status.ps1 -WatchSeconds 60
+```
+
+- `ACCESS VIOLATION` 对应 `0xC0000005`，同时识别有符号退出码 `-1073741819`。同一时间附近的 Python 事件仅供定位模块。其他组可继续运行，必须逐项检查失败记录。
+- `CHECK PID` 表示状态仍为 running 但启动器进程未能核实。先复查任务进程、子进程和日志。`QUIET` 表示进程仍在、标准输出超过阈值未更新（默认 30 分钟），不能据此重启。`QUEUE COMPLETE` 要求所选任务全部完成且最终 partial 为 false。
+- 失败 Binding 下的 `CPU preflight` 是候选命令。核对后执行，按原任务参数定位跨目录的骨架、预热和字段。通过后确认原进程已退出且 GPU 空闲，再给同一命令追加 `--out "E:\3dgs-exp\DualRep-V2-runs\resume-$(Get-Date -Format yyyyMMdd-HHmmss)" --run`。保留原队列及失败记录。无子组断点则核对共同预热。单独续跑的进度看新目录的 `stage2/train_log.jsonl`，原队列保留失败状态。
+
+该工具只读。本机 Windows PowerShell 实测识别以上三次失败和仍在运行的独立任务。临时合成记录覆盖失效 PID、跨目录父项、忽略临时检查点、有符号退出码和全完成。5090D 实机状态待核对。
+
+<a id="actor4-stop"></a>
+
+**2026-12-22 15:50（北京时间）· 5080 人工停止。** 用户要求停止本机批量训练，准备单项补跑。上述队列已完成 15 项，包括 `bind-G-warm` 和 `bind-G-field`。当前项 `bind-G-A` 尚无子组检查点。向该队列独占的控制台发出 Ctrl+C 后仍未退出，核对命令行和父子关系后终止调度器 37128 及其子进程 3172、5252。已复查启动器、调度器、训练进程均退出，GPU 进程列表中无 Python。旧 `queue.lock` 与 `experiment_status.json` 的 running 记录保留，仅反映终止前状态。另有 3 项失败、17 项等待。未启动任何补跑，未操作 5090D。
+
+本机先处理 D、X 的独立断点和 D-same 的共同预热分叉。已核对 `bind-A-safe-warm/stage2/checkpoints/step_000500.pt` 的 SHA-256 与 `warmup.json` 一致。单项使用新输出目录，不需要重启旧队列。G/D 骨架上的常规绑定和相关评分先核对 5090D 进度，避免重复。
+
+<a id="binding-revision"></a>
+
+### V2-C009 · Binding 跨提交复用预热（2026-12-22，已由 C010 撤回）
+
+**历史方案。** 在 `experiment/DualRep` 的 `1a561a6` 工作区，D-same 可以复用 `7a24132` 的 A-safe 共同预热和原字段，从第 501 步分叉。旧 D-same 没有子组检查点。D、X 仍使用 [resume_binding](../scripts/resume_binding) 分别从第 7,001、4,501 步接续。此方案当时只做了验证。
+
+**当时的实现。** [intervention.py](../../../../DualRep_Dual/v2/intervention.py) 的 `branch_parents` 和 `collect_field` 保留真实 Git 版本，比较训练源文件清单、运行环境及各自原有的配方和产物约束。仅提交号不同可以通过。校验模块本身也已纳入旧预热的源码签名，`binding_compat.json`（已移除） 仅允许该模块从本次修改前的确定版本迁移到修改后的确定版本（含 LF、CRLF 两种换行），其他源文件仍需逐一匹配。单项续训复用同一规则，旧主机没有该函数时仍严格比较源文件。保留父项和新运行各自的代码记录与签名，不改写旧检查点，不改变训练预算、损失、梯度或评分的严格对照判断。回退时一起还原校验模块、兼容清单和续训入口。
+
+**验证。** CPU 上按实际计划参数走原生 D-same 分叉，在临时目录核对新运行签名和原父项，读回第 500 步模型、Adam、调度器并核验 42 帧字段。测试用预备清单和已有环境记录替代原始图像与显卡检查，替代训练循环，未更新参数。另读回 D、X 原检查点并通过恢复校验。9 项相关 CPU 测试通过。全套 168 项中，沙箱内两项 Windows 队列用例在项目虚拟环境单独复测通过，合计 167 项通过，1 项因缺少 pwsh 跳过。未做真实 GPU 训练验证。
+
+<a id="actor4-isolated"></a>
+
+### V2-C010 · 5080 按训练时的提交单独补跑（2026-12-22）
+
+**决定。** 为使临时补跑与日常开发互不影响，撤回 C009 的公共校验修改，移除兼容清单及对应临时测试，独立工具 `resume_binding` 恢复 C007 的逐文件校验。主仓库继续使用 `experiment/DualRep`。原生训练入口、预热签名、损失、配置和原有批处理逻辑不变。
+
+**工作区。** 使用同级目录 `DuoGS-v2-7a24132`（独立 Git 工作区，提交 `7a24132`），复用主仓库的虚拟环境和原配置绝对路径。新检出时有 71 个 Python 文件仅换行不同，已按预热清单恢复原字节，98 个文件的 SHA-256 全部匹配。原计划和数据来自 `DualRep-V2-runs/actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7`。不要用旧队列的 running 状态判断独立补跑进度。
+
+**检查结果。** 6 项相关 CPU 测试通过。独立工作区的 D 和 X 已通过真实检查点的 CPU 预检。D-same 在临时目录走原生入口，使用预备清单和保存的设备信息模拟外部检查，加载第 500 步模型、优化器和调度器，核验 42 帧字段，生成与原 D-same 相同的运行签名。正式运行仍会执行原图和设备核验。
+
+**执行记录。** 北京时间 2026-12-22 17:45:22 在 5080 启动一次性串行命令。输出根目录为仓库同级的 `DualRep-V2-runs/actor4-5080-retry-20261222/`。查看 `progress.log` 的 START、EXIT 和 SKIP，启动异常见 `launch-error.log`，各项另有 `<任务名>.stdout.log` 和 `<任务名>.stderr.log`。原队列状态及检查点不变。三项均写入全新目录，进度由新日志确认。
+
+| 顺序 | 任务 | 入口与起点 |
+|---|---|---|
+| 1 | `bind-A-safe-D` | 独立 `resume_binding` 读取原 `step_007000.pt`，下一步 7,001 |
+| 2 | `bind-A-safe-X` | 独立 `resume_binding` 读取原 `step_004500.pt`，下一步 4,501 |
+| 3 | `bind-A-safe-D-same` | 原生 `v2.py binding-train --group D-same` 读取共同预热和字段，下一步 501 |
+
+**后续内验。** 三项结束后，用原生 `actor4_eval.py score` 依次处理五项 A-safe 绑定及六项 Motion。A、G 和六项骨架使用原目录，其他三项使用补跑目录。分支退出失败或缺末步检查点，记录缺项并继续其他独立评分。D-same 与 11 项评分已逐项对照原计划中的数据、模型、父项和评测选项。待两机结果齐备后再分别核对评分目录、来源与可比性，手动汇总。D 和 X 的运行签名包含恢复工具信息，保留报告的配对判定。此处只记录启动和执行安排。
+
+**首个新增日志点。** 17:52 复核 `bind-A-safe-D/stage2/train_log.jsonl`，续跑已实际到达第 7,100 步，帧 93、机位 `24.png` 与原日志相同。原损失为 `0.0018343933625146747`，续跑为 `0.0018343947594985366`，没有逐位一致。新 `bind-A-safe-D.stderr.log` 仍记录 PyTorch 临时 kernel 缓存写入警告，后续日志有推进。此时尚未验证越过原故障步 7,238。
+
+<a id="actor4-retry-result"></a>
+
+#### 5080 补跑结果与监控（2026-12-23 复核）
+
+12 月 22 日 19:30:15 最后一项评分退出，`progress.log` 末行是 `Incomplete`。下表的路径均相对于 `DualRep-V2-runs/actor4-5080-retry-20261222/`。步数来自各任务的 `stage2/train_log.jsonl` 和同名标准输出，不能据此认定崩溃发生在该步。
+
+| 任务 | 退出时间 | 证据与下一步 |
+|---|---|---|
+| `bind-A-safe-D` | 18:57:45 | 已越过原故障步。最后记录为 8,000，存在 `bind-A-safe-D/stage2/checkpoints/step_008000.pt`，续训前待校验。退出码 -1073741819，Windows 应用程序事件 1000（18:57:13，Python PID 10816）记录 OpenBLAS 访问冲突 `0xC0000005`，底层原因未定。 |
+| `bind-A-safe-X` | 18:58:25 | `bind-A-safe-X.stderr.log` 在 `local_anchor/mapping.py:36` 报 `TypeError: 'list_iterator' object is not callable`。4,500 为继承的进度，没有新增训练记录。先核查映射初始化，原队列保留第 4,500 步检查点。 |
+| `bind-A-safe-D-same` | 19:17:44 | 最后记录为 700，无新检查点。`bind-A-safe-D-same.stderr.log` 在 `v2/binding.py:54` 报 `ValueError: Local-to-world offset_transform expands`。先核查局部到世界坐标变换的最大奇异值及数值来源，保留原判据。 |
+
+两项绑定评分 `score-bind-A-safe-{A,G}` 和六项骨架评分 `score-motion-{A-safe,Robust,Vpres,G,D,X}` 均以 0 退出，每个目录均有 `scores.csv` 和 `score_manifest.json`。三项失败训练对应的绑定评分被跳过。评分产物尚未做跨机可比性核对。
+
+在主仓库根目录用另一个 PowerShell 窗口运行只读监控。默认选择最近更新的 `actor4-5080-retry-*/progress.log`，也可用 `-RunDir` 指定同格式的补跑目录。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\plans\DualRep_Dual\experiments_v2\scripts\check_v2_5080.ps1 -WatchSeconds 60
+```
+
+运行中每分钟刷新，遇到结束标记自动退出。省略 `-WatchSeconds` 只查一次。`FAILED` 有非零退出码，`SKIP` 表示未运行。启动器没有记录子进程号，`ACTIVE?` 仅按启动时间匹配 Python，`CHECK` 提示核对进程或缺失的结束记录，`QUIET` 表示绑定训练标准输出至少 30 分钟未更新。已用本轮日志复核退出状态，并用临时日志验证刷新、进程缺失、长时间无输出和结束标记。
+
+<a id="actor4-transform-recheck"></a>
+
+#### 2026-12-23 · D-same 偏移变换复核
+
+12 月 22 日的 `bind-A-safe-D-same.stderr.log` 显示异常发生在 `DualRep_Dual/v2/binding.py` 的通用变换检查，尚未进入 D-same 专用计算。最后一条训练记录为第 700 步。异常没有记录当时的帧、点编号和最大奇异值，无法据此确定超限幅度。
+
+在 `7a24132` 工作区用 CPU 加载原队列 `outputs/bind-A-safe-warm` 第 500 步、`motion-A-safe/stage1/joints` 和 `bind-A-safe-field/index.json`，核对补跑目录 `bind-A-safe-D-same/run.json` 中的预热签名与字段索引。逐帧用 `model.position.mapping.get(f)` 重建映射，42 帧的 `mapping_hash` 均与预热证据匹配，哈希包含 `offset_transform`。将矩阵转为 float64，分别用 NumPy 1.26.4 的 `linalg.svd(..., compute_uv=False)` 和 PyTorch 2.7.0 的 `linalg.svdvals` 取最大奇异值。
+
+5,040,000 个矩阵中没有一个超过 1.000003。复算最大值为 1.0000007465422696（帧 112，行索引 109462，从 0 开始），两套计算逐项最大绝对差为 1.11 × 10⁻¹⁵。该位置仅为本次复算的最大值位置。原队列 `outputs/bind-A-safe-{A,G}/run.json` 的预热与字段哈希也与 D-same 一致，两组 `binding_steps.jsonl` 均覆盖 42 帧并记录到第 30,000 步。
+
+本次未复现超限，现有证据不足以认定容差过严或 OpenBLAS 导致本次异常。保留原判据，若复发，优先留存触发时的帧号、行索引、矩阵和奇异值以便独立复核。
+
+同日 09:52 核对 5080 手动续训目录 `DualRep-V2-runs/actor4-5080-manual-20261223-093508/bind-A-safe-D/`，`run.json` 记录来源为上轮第 8,000 步，`stage2/train_log.jsonl` 已推进到第 8,200 步。
+
+<a id="actor4-5080-sources"></a>
+
+#### 5080 同一轮实验的目录索引（2026-12-23）
+
+以下路径相对 `DualRep-V2-runs/`。每个实验分组只计一次，恢复次数单独记录。两个以 `actor4-20261218-1728` 开头的目录在核查时仅有 `plan.json`，不计入结果。
+
+| 目录 | 汇总时使用的内容 |
+|---|---|
+| `actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7/outputs/` | 原训练输入、骨架、共同预热与字段、已完成的 A 和 G 模型。X 的恢复点仍在此处。 |
+| `actor4-5080-retry-20261222/` | 已生成的 A、G 两项绑定评分和六项骨架评分见 `score-*/`。D 的第 8,000 步是恢复来源。 |
+| `actor4-5080-manual-20261223-093508/bind-A-safe-D/` | D 在第 8,500 步保存后中断，该断点已通过 CPU 预检。后续按新目录 `run.json` 的 `resume.checkpoint` 回溯。 |
+
+已核对 D 的 `stage2/train_log.jsonl`、`binding_steps.jsonl`、`binding_gradients.jsonl`、`binding_rgb_gradients.jsonl`，手动续训目录中截至第 8,000 步的内容与上轮逐行一致。原训练在第 7,000 步后记录过第 7,100 和 7,200 步，恢复时已重新计算。分析曲线只读最终有效分支，失败尝试保留作故障和耗时记录。
+
+现有评分入口校验检查点所属目录，保留文件原位。每项选定一份对应终态模型的评分目录，用 `actor4_eval.py report` 多次传入 `--scores`，按报告的可比性分组解读。跨机汇总仍需核对 5090D 的评分来源。
+
+<a id="actor4-d-8500"></a>
+
+#### 2026-12-23 · 5080 的 D 在特征分解处再次中断
+
+手动目录 `actor4-5080-manual-20261223-093508/bind-A-safe-D/` 下的 `stage2/train_log.jsonl` 最后记录为第 8,500 步，帧 114、机位 `0.png`，损失 0.0026814951561391354。`stage2/checkpoints/step_008500.pt` 于 10:12:28 落盘，`resume_binding` 只读 CPU 预检通过，下一步为 8,501。训练每 100 步写日志，故障具体步数和帧未知。
+
+用户提供的控制台回溯指向 `binding_runtime.py:107` → `binding.py:61` 的 `np.linalg.eigh(direct)`，抛出 `numpy.linalg.LinAlgError: Eigenvalues did not converge`。这与第 7,238 步转储定位到同一调用，但本次未查到对应的 Windows 应用程序访问冲突事件。无法据此确认同一底层原因。
+
+用 `7a24132`、NumPy 1.26.4 和上述检查点在 CPU 加载冻结轨迹及字段，按 D 的原配置调用 `BindingRuntime._frame`，每帧一次。对实际传入 `eigh` 的 42 帧共 5,040,000 个 3×3 矩阵检查有限性、对称性和分解残差。全部有限且对称，特征值范围为 [0, 0.07462044336599861]，最大逐元素残差 `max(abs(K @ V - V * λ))` 为 3.47 × 10⁻¹⁷。未复现异常。复查没有现场失败矩阵，也未重放整个训练进程。
+
+优先从该断点继续。后续优化可复用 `contraction` 已求出的特征值计算 D 的谱间隔统计，D 的训练算子直接使用 `direct`。X 及日志步对 X 的对照计算仍需特征向量，改动前需验证算子、梯度和统计量一致。本次未修改计算路径。
+
+<a id="binding-watch"></a>
+
+### V2-C011 · 手动 Binding 自动续训（2026-12-23）
+
+<a id="d-5080-stop"></a>
+
+**2026-12-24 复核 5080 上 D 的实际中断。** 本机 `E:/3dgs-exp/DualRep-V2-runs/actor4-5080-manual-20261223-093508/bind-A-safe-D-from8500-auto/events.log` 显示，首次续训在第 10,200 步记录后以 `-1073741819` 退出，12 月 23 日 15:30:45 自动从第 10,000 步启动第二次续训。Windows 应用程序事件 1000 记录同一启动时间的 Python 进程 41760 于 18:18:53 在 `torch_cpu.dll` 发生 `0xC0000005` 访问冲突，根因未明。该次 `attempt_0002/out/stage2/train_log.jsonl` 末条为第 12,300 步，最新检查点文件为 `checkpoints/step_012000.pt`，本次未验证其可恢复性。未生成 `attempt_0002/out/cache.json`，不能计为完成。
+
+12 月 24 日 09:13 复核时无训练进程，监控锁可独占打开，未发现第三次启动。`events.log` 未记录第二次退出或监控停止原因。本次未重启训练。
+
+针对 5080 的 D 多次意外退出，新增 [watch_v2_binding.ps1](../scripts/watch_v2_binding.ps1)。独立监控一个手动子组，显式传入 `-AutoResume` 才会在原进程退出且未完成时调用原恢复入口。监控按输出路径匹配 Python 进程，启动前再次查询。每组仅允许一个自动监控实例写日志。正常完成需要末步训练记录、末步检查点、`cache.json`，并核对本脚本直接启动的子进程退出码。没有修改训练、损失、评测、原队列或 5090D 脚本。[操作与停止方式](actor4_direction_runbook.md#binding-watch)。
+
+**验证。** 本地 `DualRep_Dual/tests/test_v2_binding_watch.py` 的 9 项 CPU 模拟测试通过，覆盖只读检测、接管后退出、断点推进与重新接管、同断点上限、不限次数后成功、进程查询失败、坏断点、非有限值和不完整终态。测试使用临时假训练程序和模拟进程查询。真实环境仅做只读识别和 CPU 预检，未人为中断在跑进程，尚未验证真实 GPU 故障后的自动恢复。
+
+**实际进度。** 本机手动续训已从第 8,500 步推进至第 9,000 步。以 `DualRep-V2-runs/actor4-5080-manual-20261223-093508/bind-A-safe-D-from8500/` 下的 `stage2/train_log.jsonl` 与 `stage2/checkpoints/step_009000.pt` 为据。原恢复入口的 CPU 预检通过，若从该断点恢复，下一步为 9,001。
+
+
+### V2-D011 / C014 收口核验（2026-12-28）
+
+[负责人报告](results_v2.md)给出假设取舍与 V3 不准入理由。正式分数/逐组/机制/资源文件在主仓 `output/DualRep_Dual/v2/actor4_bass_074_115/`，旧运行目录与旧评测 worktree 仍有依赖，不能整目录退役。保留终点/预热/字段/两份有引用的 G 快照；删除 114 个无需保留的中间件与两份核验 tar，释放逻辑字节 20,159,086,930。清理后再次重建 20 个汇总文件，并复核 1,126 个模型关联；命令日志为 `logs/post_cleanup_d010_verify.log`。[具体证据与目录](results_v2.md)。
+
+开发代码仍未提交，未修改旧工作区、未触发新的正式实验。仓库 `python -B -m DualRep_Dual.tests` 的 CPU 基线 177/177，工程改进定稿后 199/199，真实 GPU 五类短测与两缓存路径同状态渲染/反传另有独立报告，不能用 CPU 通过数替代 GPU 或科研证据。本地测试目录按 AGENTS 约定保留，不强制加入 Git。正式使用新协议前由负责人确认并固定审核后的提交、配置和工作区；物理上相互独立的主机可分别调度，此通用调度器在同一主机上保守串行，也不会阻止外部不使用同一租约的进程。

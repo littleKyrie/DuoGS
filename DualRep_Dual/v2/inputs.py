@@ -11,10 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-
-def sha(path):
-    with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+from DualRep_Dual.utils.io import file_hash as sha
 
 
 def digest(obj):

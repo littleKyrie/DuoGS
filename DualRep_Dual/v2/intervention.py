@@ -1,4 +1,4 @@
-"""Explicit D004 interventions. Never relax the ordinary checkpoint resume contract."""
+"""Explicit D004 interventions and signed branch recovery."""
 from pathlib import Path
 
 from .inputs import digest, dump, load, output_path, provenance, sha
@@ -14,7 +14,7 @@ def require(ok, why):
 
 def validate(exp, stage, mode, spec, config, resume, boundary):
     require(mode == "A-safe" and resume is None and boundary is None,
-            "Interventions require A-safe, continuous execution (no automatic model resume)")
+            "Interventions require A-safe; legacy --resume/--keep-boundary cannot fork treatment state")
     require(spec.get("time_basis") != "original_frame_index" and config.train.relocation is False
             and config.train.losses["perceptual"] == 0, "Require native cadence, relocation off and no perceptual loss")
     require(config.data.resolution == 2, "D004 Actor4 requires native half-resolution rendering")
@@ -60,8 +60,8 @@ def branch_parents(exp, signed, warmup, field, archive):
     # The intervention is outside TrainConfig. Everything else, including the
     # exact code/config bytes, seeds, data, archive, optimizers and schedule,
     # must equal the parent recipe. Never rewrite the parent checkpoint.
-    require({k:v for k,v in parent.items() if k != "experiment"} == signed,
-            "Parent differs in data, code, configuration, archive, environment or schedule")
+    from .resume import check_recipe
+    check_recipe({k:v for k,v in parent.items() if k!="experiment"},signed)
     index = Path(field).resolve(strict=True)/"index.json"
     index_hash = sha(index)
     receipt = load(index.parent/"binding_receipt.json")
@@ -98,7 +98,7 @@ def parent_loader(sig,expected_sha):
 
 
 def collect_field(inputs,config_path,archive,warmup,out,route):
-    from .training import config_chain, environment
+    from .training import config_chain, environment, numeric_environment
     from .trajectory import CachedTrajectory
     from .binding_evidence import collect
     from DualRep_Dual.utils.config import load_config
@@ -111,9 +111,10 @@ def collect_field(inputs,config_path,archive,warmup,out,route):
     record,sig,ck,seal = warm_record(warmup)
     m = verified(inputs)
     require(protected_paths(inputs,m)==extra, "Actor4 protected roots changed during verification")
-    require(record["inputs"] == digest(m) and record["archive"] == sha(Path(archive)/"index.json")
-            and record["configuration_files"] == {str(p):sha(p) for p in chain}
-            and record["code"] == provenance() and record["env"] == environment(), "Field parent and runtime differ")
+    from .resume import check_recipe
+    current=dict(record,inputs=digest(m),archive=sha(Path(archive)/"index.json"),
+                 configuration_files={str(p):sha(p) for p in chain},code=provenance(),env=environment())
+    check_recipe(record,current)
     cfg = load_config(overrides=record["config"])
     cfg.train.seed = m["streams"]["skins_seed"]
     traj = CachedTrajectory(archive,record["cache_mib"]*1024**2,cfg.skins.keyframe_stride)
@@ -129,32 +130,54 @@ def collect_field(inputs,config_path,archive,warmup,out,route):
          warm_signature=sig,inputs=record["inputs"],archive=record["archive"],route=route))
 
 
-def skins_dispatch(config,m,run,signature,archive,traj,Dataset,init_rng,Recovery,exp,parents):
+def skins_dispatch(config,m,run,signature,archive,traj,Dataset,init_rng,Recovery,exp,parents,*,resume=None,same_run=False):
     from DualRep_Dual.skins import trainer
-    from .training import bind
+    from .training import bind,load_state
+    from . import resume as inplace
     import time
 
     tic = time.perf_counter()
+    prior_seconds=0. if resume is None else load_state(resume).get("branch_elapsed_seconds",0.)
+    if not isinstance(prior_seconds,(float,int)) or prior_seconds<0:
+        raise ValueError("Invalid saved training duration")
+    class TimedRecovery(Recovery):
+        def capture_state(self,ctx):
+            payload=super().capture_state(ctx)
+            payload["branch_elapsed_seconds"]=prior_seconds+time.perf_counter()-tic
+            return payload
     if exp["kind"] == "binding-warmup":
         step = exp["warmup_step"]
 
         class WarmupComplete(Exception):
             pass
 
-        class Warm(Recovery):
+        def seal_warm(path):
+            value=dict(format="v2-common-warmup/1",step=step,signature=signature,sha256=sha(path))
+            seal=run/"warmup.json"
+            if seal.exists() and load(seal)!=value:
+                raise ValueError("Existing warmup seal is inconsistent")
+            inplace.atom_json(seal,value)
+
+        class Warm(TimedRecovery):
             def save(self,path,ctx):
                 super().save(path,ctx)
                 if ctx.step == step:
-                    dump(run/"warmup.json", dict(format="v2-common-warmup/1",step=step,signature=signature,sha256=sha(path)))
+                    seal_warm(path)
                     raise WarmupComplete
 
         train = bind(trainer.train_skins, StreamingDataset=Dataset, SkinTrainingResume=Warm, seed_rng=init_rng)
-        try:
-            train(config,traj,run,record_vram=True)
-        except WarmupComplete:
-            pass
+        saved_step=0 if resume is None else load_state(resume)["step"]
+        if saved_step>step:
+            raise ValueError("Common warmup checkpoint exceeded its signed boundary")
+        if saved_step==step:
+            seal_warm(resume)
         else:
-            raise RuntimeError("Common warmup did not reach its exact boundary")
+            try:
+                train(config,traj,run,resume_checkpoint=resume,record_vram=True)
+            except WarmupComplete:
+                pass
+            else:
+                raise RuntimeError("Common warmup did not reach its exact boundary")
     else:
         from .binding_runtime import BindingRuntime
         ck,sig,evidence = parents
@@ -162,12 +185,22 @@ def skins_dispatch(config,m,run,signature,archive,traj,Dataset,init_rng,Recovery
                                  warm_sha=exp["warm_sha"],expected_field_index=exp["field_index"],route=exp["route"],
                                  conservative=exp["conservative"])
         parent = parent_loader(sig,exp["warm_sha"])
-        class Branch(Recovery):
+        class Branch(TimedRecovery):
             def load_training_model(self,path,trajectory,device,expected_config):
-                require(Path(path) == ck and sha(ck) == exp["warm_sha"], "Parent changed before restore")
-                model,cfg,payload=parent.load_training_model(ck,trajectory,device,expected_config)
-                require(payload["step"]==config.train.warmup_steps and
-                        Path(payload["v2_run_root"]).resolve()==ck.parents[2], "Unexpected warmup step/origin")
+                if resume is not None:
+                    require(Path(path)==resume, "Not the selected child recovery checkpoint")
+                    model,cfg,payload=super().load_training_model(path,trajectory,device,expected_config)
+                    inplace.verify_identity(run,payload,signature)
+                    require(config.train.warmup_steps<payload["step"]<=config.train.iterations,
+                            "Unexpected child checkpoint step")
+                    require(payload.get("binding_runtime_step")==payload["step"],
+                            "Child checkpoint lacks committed treatment step")
+                    runtime.step=payload["binding_runtime_step"]
+                else:
+                    require(Path(path) == ck and sha(ck) == exp["warm_sha"], "Parent changed before restore")
+                    model,cfg,payload=parent.load_training_model(ck,trajectory,device,expected_config)
+                    require(payload["step"]==config.train.warmup_steps and
+                            Path(payload["v2_run_root"]).resolve()==ck.parents[2], "Unexpected warmup step/origin")
                 runtime.attach(model)
                 model.position.offset.register_post_accumulate_grad_hook(lambda _: runtime.post_backward(model))
                 return model,cfg,payload
@@ -175,12 +208,20 @@ def skins_dispatch(config,m,run,signature,archive,traj,Dataset,init_rng,Recovery
             def restore_state(self,payload,ctx):
                 # Parent validator is used ONLY for the one explicitly declared
                 # common checkpoint. New saves always use the child signature.
-                return parent.restore_state(payload,ctx)
+                return super().restore_state(payload,ctx) if resume is not None else parent.restore_state(payload,ctx)
+
+            def capture_state(self,ctx):
+                require(runtime.step==ctx.step, "Binding runtime and optimizer checkpoint step differ")
+                payload=super().capture_state(ctx)
+                payload["binding_runtime_step"]=runtime.step
+                return payload
 
         def regularize(model,state,time,neighbor):
             return runtime.regularize(model,state,time,neighbor,trainer.regularization_losses)
         train=bind(trainer.train_skins,StreamingDataset=Dataset,SkinTrainingResume=Branch,seed_rng=init_rng,
                    regularization_losses=regularize)
-        train(config,traj,run,resume_checkpoint=ck,record_vram=True)
-    dump(run/"cache.json",dict(hits=traj.cache.hits,disk_reads=traj.cache.reads,peak_frame_bytes=traj.cache.peak,
-                              verified_read_seconds=traj.cache.read_seconds,stage_seconds=time.perf_counter()-tic))
+        train(config,traj,run,resume_checkpoint=resume or ck,record_vram=True)
+    if not (same_run and (run/"cache.json").is_file()):
+        inplace.atom_json(run/"cache.json",dict(hits=traj.cache.hits,disk_reads=traj.cache.reads,peak_frame_bytes=traj.cache.peak,
+                              verified_read_seconds=traj.cache.read_seconds,stage_seconds=prior_seconds+time.perf_counter()-tic,
+                              resumed=bool(same_run)))

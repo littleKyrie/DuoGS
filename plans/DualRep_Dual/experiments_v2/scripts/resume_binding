@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Resume one Actor4 binding child. CPU inspection by default, no queue mutations."""
+import argparse
+import json
+import os
+from pathlib import Path
+import random
+import re
+import sys
+import time
+
+HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[4]))
+
+import numpy as np
+import torch
+
+from DualRep_Dual.skins import trainer
+from DualRep_Dual.training_resume.skin_resume import SkinRestoreContext, SkinTrainingResume
+from DualRep_Dual.utils.config import load_config
+from DualRep_Dual.v2.actor4_contract import protected_paths, verified
+from DualRep_Dual.v2.binding_runtime import BindingRuntime
+from DualRep_Dual.v2.inputs import child, digest, dump, load, output_path, provenance, sha
+from DualRep_Dual.v2.intervention import branch_parents, parent_loader, require, validate, warm_record
+from DualRep_Dual.v2.training import bind, environment, signed_payload
+from DualRep_Dual.v2.trajectory import CachedTrajectory
+
+
+def check_code(old, current):
+    # A docs-only commit or a Windows build change is recorded in the new signature.
+    def pinned(code):
+        platform = re.sub(r"^(Windows-\d+-\d+\.\d+)\.\d+(-.*)$", r"\1\2", code["platform"])
+        return code["files"], code["python"], platform
+
+    require(pinned(old) == pinned(current), "Training source, Python or platform differs from warmup")
+    return dict(current, binding_resume_sha256=sha(HERE), numpy=np.__version__,
+                blas_settings={k: os.environ.get(k) for k in ("OPENBLAS_NUM_THREADS", "OPENBLAS_CORETYPE")})
+
+
+def paths(args, origin, record):
+    supplied = (args.archive, args.warmup, args.field)
+    if any(supplied):
+        require(all(supplied), "Supply --archive, --warmup and --field together")
+        return tuple(p.resolve(strict=True) for p in supplied)
+    if "resume" in record:
+        return tuple(Path(p).resolve(strict=True) for p in record["resume"]["parents"])
+    for motion in ("A-safe", "G", "D"):
+        if origin.name == f"bind-{motion}-{record['experiment']['group']}":
+            root = origin.parent
+            return (root/f"motion-{motion}"/"stage1"/"joints",
+                    root/f"bind-{motion}-warm", root/f"bind-{motion}-field")
+    raise ValueError("Nonstandard run name. Supply --archive, --warmup and --field")
+
+
+def history(origin, cfg, step):
+    # Never read a possibly truncated line beyond the last committed optimizer step.
+    logs = {}
+    first = cfg.train.warmup_steps + 1
+    every = cfg.train.log_every
+    periodic = set(range(((first + every - 1) // every) * every, step + 1, every))
+    for name in ("stage2/train_log.jsonl", "binding_steps.jsonl", "binding_gradients.jsonl",
+                 "binding_rgb_gradients.jsonl"):
+        steps = periodic if name.startswith("stage2/") else periodic | {first}
+        lines = []
+        with (origin/name).open("rb") as stream:
+            for expected in sorted(steps):
+                line = stream.readline()
+                row = json.loads(line)
+                require(row["step"] == expected, f"Unexpected {name} step, expected {expected}")
+                digest(row)  # Reject non-finite records.
+                lines.append(line.rstrip(b"\r\n") + b"\n")
+        logs[name] = b"".join(lines)
+    return logs
+
+
+def check_state(payload, origin, ck, cfg):
+    step = payload["step"]
+    require(type(step) is int and cfg.train.warmup_steps < step < cfg.train.iterations and
+            step % cfg.train.checkpoint_every == 0 and ck.name == f"step_{step:06d}.pt" and
+            Path(payload["v2_run_root"]).resolve() == origin and payload["scheduler"]["last_epoch"] == step,
+            "Invalid child checkpoint step, origin or schedule")
+    require(digest(payload["config"]) == digest(cfg.state()), "Checkpoint configuration mismatch")
+    rng = payload["rng"]
+    random.Random().setstate(rng["python"])
+    np.random.RandomState(0).set_state(rng["numpy"])
+    torch.Generator().set_state(rng["torch"])
+    require(rng["cuda"] and all(isinstance(x, torch.Tensor) and x.dtype == torch.uint8 and x.numel()
+                                for x in rng["cuda"]), "Missing CUDA RNG state")
+
+    def finite(value):
+        if isinstance(value, (tuple, list, dict)):
+            for item in value.values() if isinstance(value, dict) else value:
+                finite(item)
+        elif torch.is_tensor(value) and value.is_floating_point():
+            require(torch.isfinite(value).all().item(), "Non-finite checkpoint tensor")
+
+    finite(payload)
+    return step
+
+
+def recovery_class(reader, runtime, checkpoint, step, signature, target):
+    # Read with the old signature and write with the new, including this adapter's hash.
+    class Recovery(signed_payload(SkinTrainingResume, "skins", signature, target)):
+        def load_training_model(self, path, trajectory, device, expected_config):
+            require(Path(path) == checkpoint, "Unexpected checkpoint")
+            model, cfg, payload = reader.load_training_model(path, trajectory, device, expected_config)
+            require(payload["step"] == step, "Unexpected resume step")
+            runtime.attach(model)
+            runtime.step = step
+            model.position.offset.register_post_accumulate_grad_hook(lambda _: runtime.post_backward(model))
+            return model, cfg, payload
+
+        def restore_state(self, payload, ctx):
+            return reader.restore_state(payload, ctx)
+
+    return Recovery
+
+
+def resume(args):
+    ck = args.resume.resolve(strict=True)
+    origin = ck.parents[2]
+    require(ck.parent == origin/"stage2"/"checkpoints", "Expected stage2/checkpoints/step_NNNNNN.pt")
+    record = load(origin/"run.json")
+    sig = record.pop("signature")
+    require(sig == digest(record) and record.get("experiment", {}).get("kind") == "binding-child",
+            "Select a signed Binding child, not Motion or the shared warmup")
+    archive, warmup, field = paths(args, origin, record)
+    parent, _, _, _ = warm_record(warmup)
+    del parent["experiment"]
+    code = check_code(parent["code"], provenance())
+    check_code(record["code"], code)
+    recipe = {k: record["experiment"][k] for k in ("kind", "group", "route", "gate", "conservative")}
+    exp, _ = branch_parents(recipe, parent, warmup, field, archive)
+    base = dict(parent, experiment=exp)
+    require(dict(base, code=record["code"]) == {k: v for k, v in record.items() if k != "resume"},
+            "Source recipe or binding parents differ")
+    cfg = load_config(overrides=base["config"])
+    inputs = Path(cfg.data.source_path)
+    files = base["configuration_files"]
+    require(all(sha(p) == value for p, value in files.items()), "Configuration files changed")
+    roots = protected_paths(inputs)
+    target = output_path(args.out, *roots, *files, archive, warmup, field, origin) if args.out else None
+    manifest = verified(inputs) if args.run else load(inputs/"v2_inputs.json")
+    require(digest(manifest) == base["inputs"] and protected_paths(inputs, manifest) == roots,
+            "Input manifest mismatch")
+    validate(recipe, base["stage"], base["mode"], manifest["spec"], cfg, None, None)
+    traj = CachedTrajectory(archive, base["cache_mib"] * 1024**2, cfg.skins.keyframe_stride)
+    require(traj.index_hash == base["archive"] and traj.index["metadata"]["input"] == base["inputs"],
+            "Wrong trajectory archive")
+    traj.verify_integrity()
+    def make_runtime():
+        return BindingRuntime(field, exp["group"], exp["gate"], target or origin, cfg, traj,
+                              inputs_hash=base["inputs"], warm_sha=exp["warm_sha"],
+                              expected_field_index=exp["field_index"], route=exp["route"],
+                              conservative=exp["conservative"])
+
+    runtime = make_runtime()
+    for row in runtime.records.values():
+        require(sha(child(field, row["file"])) == row["sha256"], "Frozen field shard changed")
+    checksum = sha(ck)
+    reader = parent_loader(sig, checksum)
+    model, _, payload = reader.load_training_model(ck, traj, "cpu", cfg)
+    step = check_state(payload, origin, ck, cfg)
+    runtime.attach(model)
+    opt, scheduler = trainer.make_optimizers(model, cfg)
+    require(reader.restore_state(payload, SkinRestoreContext(cfg, opt, scheduler)) == step,
+            "Optimizer step mismatch")
+    logs = history(origin, cfg, step)
+    print(f"Binding {exp['group']} | checkpoint {step} | next {step+1}/{cfg.train.iterations} | {checksum}",
+          flush=True)
+    if not args.run:
+        print("CPU check passed. No writes or training. Full image and GPU checks run only with --run.")
+        return
+
+    torch.cuda.set_device(0)
+    require(environment() == base["env"] and torch.cuda.device_count() == len(payload["rng"]["cuda"]),
+            "GPU, CUDA extensions or device layout changed")
+    del model, opt, scheduler, payload
+    runtime = make_runtime()
+    lineage = dict(checkpoint=str(ck), sha256=checksum, signature=sig, step=step,
+                   parents=list(map(str, (archive, warmup, field))), source_git=record["code"]["git"],
+                   source_platform=record["code"]["platform"])
+    signed = dict(base, code=code, resume=lineage)
+    new_sig = digest(signed)
+    target.mkdir(parents=True, exist_ok=False)
+    dump(target/"run.json", dict(signed, signature=new_sig))
+    (target/"stage2").mkdir()
+    for name, data in logs.items():
+        with (target/name).open("xb") as out:
+            out.write(data)
+
+    class Dataset(trainer.StreamingDataset):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            if self.train_names != manifest["train_files"] or self.eval_names:
+                raise ValueError("Training split mismatch")
+
+    def regularize(model, state, time, neighbor):
+        return runtime.regularize(model, state, time, neighbor, trainer.regularization_losses)
+
+    recovery = recovery_class(reader, runtime, ck, step, new_sig, target)
+    train = bind(trainer.train_skins, StreamingDataset=Dataset, SkinTrainingResume=recovery,
+                 regularization_losses=regularize)
+    start = time.perf_counter()
+    train(cfg, traj, target, resume_checkpoint=ck, record_vram=True)
+    dump(target/"cache.json", dict(hits=traj.cache.hits, disk_reads=traj.cache.reads,
+         peak_frame_bytes=traj.cache.peak, verified_read_seconds=traj.cache.read_seconds,
+         stage_seconds=time.perf_counter()-start, resumed_from_step=step))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resume", type=Path, required=True)
+    parser.add_argument("--run", action="store_true", help="Actually train on GPU in a fresh --out directory")
+    for name in ("out", "archive", "warmup", "field"):
+        parser.add_argument("--" + name, type=Path)
+    args = parser.parse_args()
+    if args.run:
+        if not args.out:
+            parser.error("--run requires a new --out directory")
+        from v2_queue import resource_guard
+        with resource_guard("gpu"):
+            resume(args)
+    else:
+        torch.set_num_threads(1)
+        resume(args)
+
+
+if __name__ == "__main__":
+    main()

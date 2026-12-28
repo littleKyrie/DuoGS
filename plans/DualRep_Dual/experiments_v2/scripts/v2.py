@@ -30,20 +30,22 @@ def main(argv=None):
     cmd("audit",inputs=required)
     cmd("archive",archive=required)
     cmd("train",inputs=required,config=required,out=required,stage=dict(choices=("joints","skins"),required=True),
-        mode=dict(choices=("A","A-safe"),default="A-safe"),archive=dict(type=Path),resume=dict(type=Path),cache_mib=dict(type=int,default=256),keep_boundary=dict(type=str))
+        mode=dict(choices=("A","A-safe"),default="A-safe"),archive=dict(type=Path),resume=dict(type=Path),cache_mib=dict(type=int,default=256),keep_boundary=dict(type=str),resume_in_place=dict(action="store_true"),resume_checkpoint=dict(type=Path))
     route=dict(choices=("F_M","F_H"),default="F_M")
     train_io=dict(inputs=required,config=required,out=required)
+    resume_flag=dict(action="store_true")
     bind_io=dict(**train_io,archive=required)
-    cmd("motion-train",**train_io,group=dict(choices=("A-safe","Robust","V+res","G","D","X"),required=True),route=dict(choices=("F_M","F_H","F_H+q_count"),default="F_M"))
-    cmd("binding-warmup",**bind_io,warmup_step=dict(type=int,required=True))
+    cmd("motion-train",**train_io,resume_in_place=resume_flag,resume_checkpoint=dict(type=Path),group=dict(choices=("A-safe","Robust","V+res","G","D","X"),required=True),route=dict(choices=("F_M","F_H","F_H+q_count"),default="F_M"))
+    cmd("binding-warmup",**bind_io,resume_in_place=resume_flag,resume_checkpoint=dict(type=Path),warmup_step=dict(type=int,required=True))
     cmd("binding-field",**bind_io,warmup=required,route=route)
-    cmd("binding-train",**bind_io,warmup=required,field=required,
+    cmd("binding-train",**bind_io,resume_in_place=resume_flag,resume_checkpoint=dict(type=Path),warmup=required,field=required,
         group=dict(choices=("A","G","D","X","D-same","U","Add"),required=True),
         route=route,gate=dict(choices=("strict","valid","hybrid"),default="strict"),
         conservative=dict(action="store_true"))
     cmd("actor4-plan",source=required,python=required,out_root=required,plan_file=required,
         profile=dict(choices=("smoke","development","full"),required=True),eval_source=dict(type=Path),seed=dict(type=int,default=17))
     cmd("kernel-check")
+    cmd("inspect-training",out=required)
     cmd("extract",inputs=required,archive=required,out=required,frames=frames,sh_degree=dict(type=int),depth_max=dict(type=float),alpha_min=dict(type=float,default=0.5),
         resolution=dict(type=int,required=True),field_spec=dict(type=Path),legacy_source=dict(type=Path))
     cmd("visualize",observations=required,frame=dict(type=int,required=True),out=required)
@@ -76,7 +78,7 @@ def main(argv=None):
             **{k:v for k,v in tr.index.get("metadata",{}).get("v2",{}).items() if k=="time_basis"})))
     elif a.action=="train":
         from DualRep_Dual.v2.training import execute
-        execute(a.inputs,a.config,a.out,a.stage,a.mode,a.archive,a.resume,a.cache_mib,a.keep_boundary)
+        execute(a.inputs,a.config,a.out,a.stage,a.mode,a.archive,a.resume,a.cache_mib,a.keep_boundary,**({"resume_in_place":True} if a.resume_in_place else {}), **({"resume_checkpoint":a.resume_checkpoint} if a.resume_checkpoint else {}))
     elif a.action=="actor4-plan":
         from actor4_plan import create
         create(a)
@@ -94,16 +96,19 @@ def main(argv=None):
         if missing:
             p.error("Missing dependency (prepare manually, no automatic training):\n"+"\n".join(missing))
         if a.action=="motion-train":
-            execute(a.inputs,a.config,a.out,"joints",experiment=dict(kind="motion",group=a.group,route=a.route))
+            execute(a.inputs,a.config,a.out,"joints",experiment=dict(kind="motion",group=a.group,route=a.route),**({"resume_in_place":True} if a.resume_in_place else {}), **({"resume_checkpoint":a.resume_checkpoint} if a.resume_checkpoint else {}))
         elif a.action=="binding-warmup":
             execute(a.inputs,a.config,a.out,"skins",archive=a.archive,
-                    experiment=dict(kind=a.action,group="A",warmup_step=a.warmup_step))
+                    experiment=dict(kind=a.action,group="A",warmup_step=a.warmup_step),**({"resume_in_place":True} if a.resume_in_place else {}), **({"resume_checkpoint":a.resume_checkpoint} if a.resume_checkpoint else {}))
         elif a.action=="binding-field":
             from DualRep_Dual.v2.intervention import collect_field
             collect_field(a.inputs,a.config,a.archive,a.warmup,a.out,a.route)
         else:
             execute(a.inputs,a.config,a.out,"skins",archive=a.archive,warmup=a.warmup,field=a.field,
-                    experiment=dict(kind="binding-child",group=a.group,gate=a.gate,route=a.route,conservative=a.conservative))
+                    experiment=dict(kind="binding-child",group=a.group,gate=a.gate,route=a.route,conservative=a.conservative),**({"resume_in_place":True} if a.resume_in_place else {}), **({"resume_checkpoint":a.resume_checkpoint} if a.resume_checkpoint else {}))
+    elif a.action=="inspect-training":
+        from DualRep_Dual.v2.resume import inspect
+        print(json.dumps(inspect(a.out),ensure_ascii=False))
     elif a.action=="kernel-check":
         from DualRep_Dual.v2.observe import kernel_check
         print(json.dumps(kernel_check()))

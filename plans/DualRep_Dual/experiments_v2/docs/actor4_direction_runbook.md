@@ -1,6 +1,93 @@
 # DualRep V2 · Actor4 内部开发操作手册（D004）
 
+> **2026-12-28 更新：V2-D010 交接所列五个跨机终点已补评完毕。** 最新结论及固定产物见 [V2-D011 负责人报告](results_v2.md)，请勿重复启动训练或再运行构建全队列的 summary 脚本。下方 D010 是当时接手状态，不代表现状。
+
+> 本页命令适用于已启动的旧批次，继续使用原路径。后续新增实验按 [V2-D007](implementation_v2.md#fixed-output) 统一写入主仓库 `./output/DualRep_Dual/v2/`，同组原地续训。
+
 本手册不启动训练。D004 先验证 Actor4 的方向诊断、运动初值和局部绑定；独立三维真值仍未验证。C004 的 MV-Kubric 操作和已知失败保留在 [旧阶段手册](m0_m1_runbook.md)。任何写入使用新输出目录，不覆盖 V1。
+
+<a id="actor4-handoff"></a>
+
+## 2026-12-28 · 已收包，接手统一评测与分析（V2-D010）
+
+### 当前数据与取证
+
+主仓库 `E:\3dgs-exp\DuoGS`。本节用 R 表示 `E:\3dgs-exp\DualRep-V2-runs`，用 V 表示主仓库的 `output/DualRep_Dual/v2/actor4_bass_074_115`。两个 tar 已在 V 的 `incoming/` 下分开解包，无需重复传输或解包。原包尚在。以下路径均为原始证据，请只读使用。
+
+| 位置 | 用途与识别依据 |
+|---|---|
+| R/`actor4-20261218-181524-4dbf79916cca4da9a237c2ff29a8fbe7/outputs` | 本机 prep、M1、六个 Motion 和 A-safe 下的 A/G，保留共同预热和字段。第一轮已删除失败子目录，旧队列状态不能代表全局完成情况。 |
+| R/`actor4-5080-retry-20261222/score-*` | 5080 已有 8 份主表评分。Motion A-safe、Robust、V+res（目录 Vpres）、G、D、X 和 Binding A-safe→A/G。 |
+| V/`incoming/5090D/actor4-5090D-6060b1a5998c443da3a50c4827d4e074/outputs` | 旧队列只取 prep 与 motion-G、motion-D。不要采用中断的 bind-G-A 或旧 G 预热。 |
+| V/`incoming/5090D/actor4-5090D-d822f0b23fac45679a5e5fd1dcbd964c/outputs` | 成功队列。上一级 `source.json` 指向 6060，模式 rebuild-warmup。取本队列两套 warm、field 和 bind-G-A、bind-D-A。其 state 下 `experiment_status.json` 选中 10 项全部 completed。另两个预演目录不计入。 |
+| V/`incoming/Linux3090` | `shared/prepare/train`、`shared/motion-A-safe`、`binding/A-safe/{warmup,field,D,X,D-same}`。三个进程均在 `logs/batch.log` 以 0 退出，末尾为 COMPLETE。 |
+
+已用 CPU 的 `torch.load(weights_only=True, map_location="cpu")` 检查五个 `stage2/checkpoints/step_030000.pt` 的格式、步数、签名和骨架索引。五份 `stage2/train_log.jsonl` 的末步均为 30000。已复算 run 签名、输入摘要关联、各骨架及字段索引下 42 帧文件的 SHA-256、共享预热 checkpoint 摘要与各分支关联。Linux 骨架 `imported_from` 的签名和索引摘要对应本机 A-safe，逐帧索引记录相同。5090D 两个终点摘要与其原评分一致。此次未执行 GPU 渲染、重训或科研结论判断。
+
+### 在 5080 执行的下一步
+
+1. 读根目录及 DualRep_Dual 的 AGENTS、研究总纲、overview、plan、experiments、method、implementation。按 D004 和 `experiments_v2.md` 的原始判据做本轮开发分析。保留已有未提交工作，先检查 git status 与 worktree。禁止启动包含训练依赖的 run_v2_summary 或 all 队列。
+2. 复用主仓库 .venv。旧工作区 `E:\3dgs-exp\DuoGS-v2-7a24132` 的文件与 5080 八份 `score_manifest.json` 中 scorer 清单全部匹配，主开发区的 `plans/DualRep_Dual/experiments_v1/scripts/actor4_bass_v1.py` 摘要不同。优先复用该评分实现。单独记录导入适配层和实际执行代码，原始记录不可伪造。用 `actor4_eval.py score` 和 `actor4_eval_report.py` 为基础实现只读路径映射，处理 run 的 source_path、骨架 motion_folder、终点 v2_run_root 和输入中的原机绝对路径。不要直接改写签名文件、关闭关联检查或修改训练算法。核实各机输入像素、相机、点云、预热、种子、损失实现与评分环境。跨机输入摘要不同，按语义验证并记录仍有差异的部分。
+3. `read_scores` 已通过 5080 的 8 份和 5090D 的 4 份，均有 LPIPS、168 行且开发 GT 摘要清单一致。5090D 评分环境和源码记录与本机有差异。用 5080 对回传的五个 Binding 终点统一补评，5090D 的两个 Binding 原评分仅作复核，两份 Motion G/D 仅用于对应父项分析。已有 8 份先复用，若评分后端实质不一致，再统一重评受影响项。保留原始评分，按实际环境划分可比性。主表共 6 个 Motion、7 个 Binding，禁止重复计数。
+4. 固定 74–115 帧、半分辨率、白底，训练 0/24/30/60，内验 3/37/50/56，不碰正式 heldout。报告 PSNR、前景 PSNR、SSIM、LPIPS 的整体、分段和逐机位表现。结合已有 M1、M2、M3 证据看方向预测、干预触发、门与梯度、低支持、失败帧及资源开销。主表之外列明未做和证据不足的项目。Linux D/X/D-same 共用预热，不能假设与 5080 A/G 也共用。按实际 pairwise_controls 报告，跨机评分统一无法消除训练差异。方向收益不能由渲染指标单独推出。
+5. 新评分、汇总和图表放 V 下，保存可复算命令与清单。按科研问题写出结论、反例、证据边界及优先级，先更新专项记录，同步 overview。按 plan_v2 第 6 节逐项判断是否补 V2、收窄或停止方向、进入 V3 诊断。只给下一轮实验方案，未经明确指令不启动长训。
+
+### 下一轮工程取舍与本轮收尾
+
+- 按 D005–D008 和根 AGENTS 落实。新批次隔离固定 worktree、共用主仓库现有解释器、冻结实际配置、固定主仓库 output 分组、原地续训。单项可独立训练、恢复、评分，批处理只补失败项，区分预热分叉、断点续训与已完成复用。批处理跟踪子进程，完整 checkpoint 覆盖模型、优化器、调度器、随机状态和分支状态。自动恢复需验证真实中断、再次保存和恢复，防同一断点无进展循环，尊重手动停止。评分与汇总不得隐式重训。
+- 先做性能剖析。比较 CPU/NumPy、I/O、逐帧算子构建、GPU、SSIM 后端和多卡共享资源，凭证据排序。设备与路径参考 `plans/DualRep_Dual/experiment_hosts.py`，按当时可用机器再分配。Windows 本机优先自动恢复，Linux 后台并行。Fused SSIM 由用户手动选择，核对实际后端，记录差异，勿据代码哈希或单次稳定性断言因果。
+- 不优先深挖 Windows 原生访问冲突。OpenBLAS、torch_cpu.dll、特征分解未收敛、X 的迭代器异常及 D-same 的变换检查分别记录，不能归为同一根因。仅在可复现、阻断推进或损害正确性时升级排查。保留数据、父项、数值、泄漏和数学检查。避免无关 Git/系统版本、全环境一致性阻断，复用现有兼容工具。无需系统重启托管、常驻服务、额外虚拟环境或泛化调度平台。
+- 第一轮已清理两个计划目录、七个失败子目录，手动续训目录此前已不在。下一轮清理在报告可复算且终点可加载之后。先核查并清理本机成功的 bind-A-safe-A/G 下可丢弃的非终点断点，排除任何仍被引用的文件。再处理已验证重复的 tar、临时导入副本和可确认归属本轮的无用转储。保留唯一模型、预热、骨架、字段、日志、评分、异常摘要和溯源记录。旧 R、旧 worktree 或整套归档只有在迁移后复测不再依赖原路径才考虑退役，勿直接整目录删除或波及其他实验。报告实际清理清单、空间与保留理由。
+
+<a id="actor4-return"></a>
+
+## Actor4 三机结果回传到 5080（2026-12-28）
+
+这一步只收集产物。保留两台源机器的原目录，等评分通过再决定归档。不要用新队列的 `run_v2_summary.ps1` 补分，它会调度上游训练。
+
+**5090D · PowerShell**　重启后的队列可能引用旧队列的 prepare、Motion 或预热。保留队列名和相对路径，排除 Motion 训练断点和两个 A 子分支的中间断点，保留轨迹、预热断点、字段、终点、日志和已有评分。
+
+```powershell
+Set-Location E:\3dgs-exp\DualRep-V2-runs
+$dirs = @(Get-ChildItem -Directory 'actor4-5090D-*' | Select-Object -ExpandProperty Name)
+if (!$dirs.Count) { throw '未找到 5090D 队列' }
+tar.exe -cf actor4_5090D.tar --exclude '*/stage1/checkpoints' --exclude '*/bind-?-A/stage2/checkpoints/step_0[012]*.pt' @dirs
+if ($LASTEXITCODE -ne 0) { throw '打包失败' }
+tar.exe -tf actor4_5090D.tar | Select-String 'step_030000.pt$'
+```
+
+**Linux · Bash**　保留共享 A-safe 骨架、预热、字段、三组终点及训练记录。排除指向服务器原数据的目录链接，不跟随链接打包。
+
+```bash
+cd /mnt/data0/4DGS_Projects/DuoGS/output/DualRep_Dual/v2/actor4_bass_074_115
+tar -cf actor4_3090.tar --exclude='shared/source/package/ring8' --exclude='shared/source/package/heldout' --exclude='binding/A-safe/[DX]*/stage2/checkpoints/step_0[012]*.pt' shared binding logs &&
+tar -tf actor4_3090.tar | grep 'step_030000.pt$'
+```
+
+核对 5090D 的 `bind-G-A`、`bind-D-A` 以及 Linux 的 `D`、`X`、`D-same` 均有终点。重复队列按最终成功记录匹配，不能拼接不同运行的文件。将两个 tar 原样复制到 5080 主仓库 `output/DualRep_Dual/v2/actor4_bass_074_115/incoming/`。在该目录下首次解包时使用空的来源目录。
+
+```powershell
+tar.exe -xkf actor4_5090D.tar -C 5090D
+tar.exe -xkf actor4_3090.tar -C Linux3090
+```
+
+解包后仍需在评分侧映射原始绝对路径，核对输入、骨架、预热、字段和终点的关联。保留原签名、模型与历史评分。现有 `actor4_eval.py score` 会核对原运行路径，不能直接把解包目录当原始工作区。按 5080 的 42 帧、4 个开发机位与 LPIPS 协议补评 5 组，再用 `actor4_eval.py report` 汇总。训练环境、损失实现与共同预热是否相同仍按实际证据标记。
+
+<a id="binding-watch"></a>
+
+## 5080 手动 Binding 训练的自动续训（C011）
+
+当前 D 已手动启动。另开 PowerShell 窗口，执行下面一条命令。去掉 `-AutoResume` 只检查一次，不启动训练。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\3dgs-exp\DuoGS\plans\DualRep_Dual\experiments_v2\scripts\watch_v2_binding.ps1 -RunDir E:\3dgs-exp\DualRep-V2-runs\actor4-5080-manual-20261223-093508\bind-A-safe-D-from8500 -AutoResume
+```
+
+- 按 `--out` 匹配进程，默认每 60 秒刷新。仍有匹配进程时等待，不按日志静默时间杀进程。监控只跟踪这一组，不启动其他分组或评分。
+- 进程退出且未完成时，读取本次最新的子组检查点。没有新检查点时沿用本次启动所用断点。原 `resume_binding` 的 CPU 预检通过后才执行 `--run`，使用主仓库的 `.venv` 和原隔离工作区。没有子组断点时需先手动从共同预热分叉。
+- 默认同一检查点最多自动启动 3 次，出现新断点后重新计数。命令末尾加 `-MaxSameCheckpoint 0` 可取消此上限。预检失败、终态标记冲突或自动重试的错误尾部含非有限值等严重异常时会停止。最初手动窗口的错误输出仍要在原窗口查看。
+- 保持监控窗口打开。计划手动停训时，先在监控窗口按 `Ctrl+C` 停止监控，再停止训练，避免被当作异常恢复。关闭监控或系统重启后，可使用同一条命令重新接管，没有安装开机任务。
+- 旧恢复入口要求新输出目录。监控固定使用原路径加 `-auto` 的同级目录，`events.log` 记录启动与退出，各次尝试放在 `attempt_0001/` 等子目录，含 `checkpoint.txt`、`stdout.log`、`stderr.log` 及训练目录 `out/`。最终以 `COMPLETE` 后显示的目录为准，保留原文件，不拼接曲线。
 
 ## 从仓库根目录直接启动（C006）
 
@@ -203,3 +290,8 @@ $preview | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object selected | Se
 分别保留两边的计划、状态、日志、模型和完整评分目录。每台机器可用第四节的 `actor4_eval.py report`，每个评分目录单独传一次 `--scores`。需要一张索引表时，将外机完整评分目录复制到独立目录，再用同一命令显式列出两机结果并指定全新 `--out`。同时标注机器、队列 ID 和未跑项，重复的 Motion 分开列出。汇总只检查传入的评分，不能据此声称原 36 项全部完成。
 
 检查 `summary.json` 的 `pairwise_controls`。输入签名、训练环境和评分环境参与分组，跨机结果可能标为 `not_comparable`。不同骨架即使配方相同也可能只有 `same_recipe_only`。不能将跨机成绩直接作差或合并平均。
+
+
+### V2-D011：结束状态与后续操作边界
+
+五个回传终点都已有 5080 的 168 行开发分数。无需重传、重训或为整合而重跑。现有结果复核从[负责人报告 §6](results_v2.md)的两条只读校验命令开始；要独立看研究结论用[指标图表](d010_metrics.md)及[机制原始证据说明](d010_mechanisms.md)。明确批准下一轮前，不运行长训练。未来独立实验使用[固定工作区的单项/批量入口](d010_scheduling.md)与[原地恢复协议](d010_resume.md)，缓存/显存预算参考[短测结果](d010_performance.md)。不把“共同预热分叉”“同一实验断点续训”“已完成终点复用”混为一项。

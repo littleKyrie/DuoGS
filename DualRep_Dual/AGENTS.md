@@ -2,6 +2,12 @@
 
 本文件适用于 `DualRep_Dual/` 下的开发，并与根目录 [AGENTS.md](../AGENTS.md) 同时生效。
 
+## 算法与实验调度的边界
+
+本轮 V2 结束后的测试脚本及各版本实验遵循[跨版本实验工程准则](../AGENTS.md#experiment-workflow)。Git worktree、配置快照和队列状态由批处理管理，统一调用本机主仓库的 `.venv`，不加虚拟环境版本检查。训练器只依赖单项任务所需的参数和产物，支持独立启动与断点续训。不要将 Git 版本判断、批处理状态或某次补跑的兼容特例写进算法代码。
+
+后续正式结果遵循[固定输出与原地续训约定](../AGENTS.md#experiment-output)。单项入口使用传入的主仓库 `output/DualRep_Dual/vN/` 下的分组目录，支持在同一目录恢复，不自行拼接时间戳或队列 ID。
+
 ## 版本化改动记录与恢复边界
 
 - 变更索引按实验大版本维护于 `plans/DualRep_Dual/experiments_vN/docs/implementation_vN.md`，对应编号为 `VN-Cxxx`（代码/配置/测试里程碑）与 `VN-Dxxx`（独立文档或维护约定变更），与实验方案号、checkpoint `version` 及 Git revision 分开使用。

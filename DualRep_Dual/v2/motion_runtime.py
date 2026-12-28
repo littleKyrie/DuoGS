@@ -39,8 +39,8 @@ def _fp(a):
 
 
 class MotionRuntime:
-    """Fresh-run-only. Registry and resume segregation are the caller's contract."""
-    def __init__(self, group, route, run, m, config):
+    """Checkpointable motion probes and completed-frame predictor state."""
+    def __init__(self, group, route, run, m, config, *, resume=False):
         from DualRep_Dual.utils.data import StreamingDataset
         if group not in GROUPS:
             raise ValueError("Unknown M2 group")
@@ -60,8 +60,7 @@ class MotionRuntime:
         if not self.frames or any(b-a != self.step for a, b in zip(self.frames, self.frames[1:])):
             raise ValueError("M2 requires known fixed sampling interval")
         self.path = Path(run)/"motion"
-        self.path.mkdir(exist_ok=False)
-        self.written = set()
+        self.path.mkdir(exist_ok=resume)
         self.last_iter = -1
         self.wall_marks = set()
         self.completed = 0
@@ -70,6 +69,60 @@ class MotionRuntime:
         self.has_kernel_gate = False
         self.run_start = time.perf_counter()
         self.prefix_states = {}
+        self.resume_count = 0
+
+    def capture(self):
+        """Save explicit mutable state, never a renderer/cache or device identifier."""
+        import torch
+        now = time.perf_counter()
+        arrays = {name: None if getattr(self, name) is None else torch.from_numpy(
+            getattr(self, name).copy()) for name in ("prev_xyz", "prev_ids", "prev_pred")}
+        return dict(format="motion-resume/1", completed=self.completed, last_iter=self.last_iter,
+                    wall_marks=sorted(self.wall_marks), fixed_graph=self.fixed_graph,
+                    has_kernel_gate=self.has_kernel_gate, prefix_states=self.prefix_states.copy(),
+                    frame_elapsed=now-self.start if self.last_iter>=0 else 0.,
+                    run_elapsed=now-self.run_start, resume_count=self.resume_count, **arrays)
+
+    def restore(self, state, payload):
+        if state.get("format")!="motion-resume/1":
+            raise ValueError("Legacy Motion checkpoint lacks treatment state")
+        complete = len(payload["completed"])
+        want_iter = payload["iteration"] if payload["phase"]=="in_frame" else -1
+        if (state["completed"]!=complete or state["last_iter"]!=want_iter
+                or complete>len(self.frames) or not set(state["wall_marks"])<={1,10,60}
+                or not all(math.isfinite(state[k]) and state[k]>=0 for k in ("frame_elapsed","run_elapsed"))):
+            raise ValueError("Motion recovery state and checkpoint boundary disagree")
+        for name in ("prev_xyz","prev_ids","prev_pred"):
+            value = state[name]
+            setattr(self,name,None if value is None else value.detach().cpu().numpy().copy())
+        if complete:
+            if (self.prev_xyz is None or self.prev_ids is None or
+                    self.prev_xyz.shape!=(len(self.prev_ids),3) or
+                    not np.isfinite(self.prev_xyz).all() or
+                    not np.array_equal(self.prev_ids,np.arange(len(self.prev_ids))) or
+                    (complete<len(self.frames) and (self.prev_pred is None or
+                      not np.array_equal(self.prev_pred,payload["warp"]["xyz_velocity"].detach().cpu().numpy())))):
+                raise ValueError("Invalid persisted motion history or inherited displacement")
+            graph=payload["graph"]
+            want=(_fp(graph["indices_"].detach().cpu().numpy()),_fp(graph["dist_"].detach().cpu().numpy()))
+            if tuple(state["fixed_graph"])!=want:
+                raise ValueError("Committed Motion fixed graph fingerprint differs")
+        elif any(getattr(self,n) is not None for n in ("prev_xyz","prev_ids","prev_pred")):
+            raise ValueError("Unexpected motion history before first completed frame")
+        expected_prefix = {"initial"} | {f"before_{f}" for f in self.frames[:min(2,complete)]}
+        if set(state["prefix_states"])!=expected_prefix:
+            raise ValueError("Invalid Motion control prefix")
+        self.completed=complete
+        self.last_iter=want_iter
+        self.wall_marks=set(state["wall_marks"])
+        self.fixed_graph=state["fixed_graph"]
+        self.has_kernel_gate=state["has_kernel_gate"]
+        self.prefix_states=state["prefix_states"].copy()
+        self.resume_count=int(state["resume_count"])+1
+        now=time.perf_counter()
+        self.run_start=now-state["run_elapsed"]
+        if want_iter>=0:
+            self.start=now-state["frame_elapsed"]
 
     def _cameras(self, scene):
         cams = scene.getTrainCameras()
@@ -85,7 +138,7 @@ class MotionRuntime:
         if self.completed >= len(self.frames) or self.frames[self.completed] != frame:
             raise ValueError("Unexpected M2 probe frame")
         if iteration != self.last_iter+1:
-            raise ValueError("Missing/duplicate iteration or unsupported resume in M2 probes")
+            raise ValueError("Missing/duplicate M2 probe iteration")
         self.last_iter = iteration
         if iteration == 0:
             self.start = time.perf_counter()
@@ -120,7 +173,7 @@ class MotionRuntime:
                        train_rgb_mse=float(np.mean([x["mse"] for x in metrics])),
                        camera_aggregation="equal training cameras, raw render, full RGB",
                        wall_seconds=wall, run_wall_seconds=time.perf_counter()-self.run_start,
-                       probe_seconds=time.perf_counter()-self.start-wall,
+                       probe_seconds=time.perf_counter()-self.start-wall, resume_count=self.resume_count,
                        wall_overshoot={str(s):wall-s for s in (1, 10, 60) if f"wall_{s}s" in labels},
                        cuda_peak_allocated_bytes=int(torch.cuda.max_memory_allocated(device)),
                        cameras=[x["camera"] for x in metrics], per_camera=metrics)
@@ -216,6 +269,6 @@ class MotionRuntime:
                        fixed_distances_sha256=immutable[1], measured_sha256=_fp(measured),
                        applied_sha256=None if terminal else _fp(self.prev_pred),
                        cameras=list(self.names), complete_seconds=time.perf_counter()-start,
-                       run_wall_seconds=time.perf_counter()-self.run_start)
+                       run_wall_seconds=time.perf_counter()-self.run_start, resume_count=self.resume_count)
             dump(self.path/f"frame_{frame}.json", rec)
 
