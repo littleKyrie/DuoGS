@@ -1,18 +1,16 @@
 # DualRep_Dual 研究总纲
 
-> **2026-12-28 · V2-D011（Actor4 结果）**　[负责人报告与下一步优先级](experiments_v2/docs/results_v2.md)：已完成 6 组 Motion、7 组 Binding 的内部开发评分。方向干预实有触发，但未稳定胜过强标量和错向；真实 3D 与跨场景证据不足。不冻结为主方法，不进入 V3，也没有启动下一轮长训练。
+> **2026-12-28 · V3-D001（V2 封版收官与 V3 五天多设备筛选立项）**　[V2 终点报告](experiments_v2/docs/results_v2.md) 已确认单帧几何方向干预（M2/M3）互补覆盖低、未稳定胜过强标量与错向对照，离线跨帧旋转补盲（原 H6）亦因随机错配旋转优于真刚体旋转而暂停重训。基于冻结模型球谐截阶探针（`A↓1` 开发前景 `+0.4222 dB`、56 号 `+0.8909 dB`）、尺度正上界饱和（占 `33.16%` $T\alpha$）及非单调邻边应变分析，正式立项 **V3**：[V3 实验总览](experiments_v3/docs/overview_v3.md) · [V3 研究计划](experiments_v3/docs/plan_v3.md) · [V3 方法设计](experiments_v3/docs/method_v3.md) · [V3 实验方案](experiments_v3/docs/experiments_v3.md) · [V3 实现与验收](experiments_v3/docs/implementation_v3.md)。当前仅完成计划定稿，尚未修改训练代码或启动训练。
 
-**2026-12-16 修订**　目标为 ACM MM 2027 Technical Paper（Novel Method）。V1 已收束，V2 与 V3 尚待验证。本文维护科学问题、证据、版本边界与进度。详细推导、命令、改动记录及实验结果分别归档至 `experiments_vN/`。
+**2026-12-28 修订（承接 2026-12-16 总纲）**　目标为 ACM MM 2027 Technical Paper（Novel Method）。V1 与 V2 已收束归档，V3 进入实施前准备，V4 按 V3 筛选结果条件触发。本文维护科学问题、证据、版本边界与进度。详细推导、命令、改动记录及实验结果分别归档至 `experiments_vN/`。
 
-**命名**　DualGS 指仓库原版基线，DualRep 指研究方案，DualRep_Dual 指本仓库实验包，ftgspp 指本地 FreeTimeGS++ 对照。Stage-1 Joints 与 Stage-2 Skins 是训练阶段，V2、V3、V4 是研究版本。
-
-**V2-D004（2026-12-18）**：本轮先做 Actor4 ring4 内部开发。MV-Kubric 独立三维真值验证暂停作为前置条件，H4a 维持未验证；不降低评分门限。画质、局部位移和渲染敏感性不能替代真实轨迹与表面证据。
+**命名**　DualGS 指仓库原版基线，DualRep 指研究方案，DualRep_Dual 指本仓库实验包，ftgspp 指本地 FreeTimeGS++ 对照。Stage-1 Joints 与 Stage-2 Skins 是训练阶段，V1–V5 是研究版本。
 
 ## 1. 研究定位与投稿目标
 
-在 4–8 台同步标定相机下，同一局部沿不同方向的几何可靠性可能相差很大。研究首先检验能否据此改善运动外推和局部绑定，再检验持久运动对应能否把其他时刻的有效观测传递到当前欠约束方向。
+在 4–8 台同步标定相机下，动态场景重建同时面临两重挑战：一是极稀疏视角下高阶方向外观（SH3）极易记忆训练视角误差并截留几何修正梯度；二是持久骨架局部坐标系内的紧空间硬界与单一静态偏移难以覆盖表面空洞及往复非刚体形变。
 
-**预期主稿为 V2 + V3，V2 单独保留完整证据链。** 追求新视角合成（NVS）与几何共同改善。若 NVS 满足预先确定的非劣标准，独立几何证据跨场景改善且方向贡献可归因，也支持独立成稿。V4 默认留到投稿后。没有实验证据时不预设投稿结论。
+**当前主稿路线聚焦 V1 双层底座 + V3（低阶外观梯度重分配 + 受控空间解锁 + 锚点局部连续时间/姿态应变蒙皮）**，V1 与 V2 的实测及负结果独立成链完整保留。追求新视角合成（NVS）与三维几何共同改善；若 V3 筛选暴露零贡献死槽浪费或 Stage-1 骨架尾部错轨仍是主要瓶颈，再按预注册门槛在 V4 单点引入离散互斥死槽回收或不确定度路由跨帧匹配。原反向反馈（H5）顺延至 V5，默认投稿后再议。没有实验证据时不预设投稿结论。
 
 ## 2. 相关工作与必要对照
 
@@ -30,11 +28,13 @@
 
 | 假设 | 决定性证据 | 应当收缩结论的情形 |
 |---|---|---|
-| V1 · H0/H1 双层表示具有潜力 | 密集回归、稀疏对照、初始化核对及多种几何指标 | 单场景结果无法确认普适优势，不能证明置信度有效 |
-| V2 · H4 真实方向有额外价值 | 固定可见数后弱轴预测误差，在同谱错向、等迹标量及强先验对照上有独立收益 | 若只有回收、感知损失或标量有效，撤回方向性主张 |
-| V2 · H3/H2 持续绑定及时间窗有价值 | 分离播种、邻居、半径和时间激活 | 若收益仅来自初始化，明确披露 |
-| V3 · H6 其他时刻补足弱观测方向 | 已知遮挡真值、真实重现区域以及错误对应负对照 | 若只改善时间平滑度，不能声称恢复几何 |
-| V4 · H5 反向反馈 | 固定正向模型后独立验证 Skins 回写收益 | 当前只保留接口 |
+| V1 · H0/H1 双层表示具有潜力 | 密集回归、稀疏对照、初始化核对及多种几何指标（已验证基础可行性） | 单场景结果无法确认普适优势，不能证明置信度有效 |
+| V2 · H4 真实方向有额外价值 | 固定可见数后弱轴预测误差，在同谱错向、等迹标量及强先验对照上有独立收益 | **V2-D011 已收束**：单帧同源互补仅 `0.327%`，未胜标量与错向，已撤回单帧方向主方法主张 |
+| V2 · H3/H2 持续绑定及时间窗有价值 | 分离播种、邻居、半径和时间激活 | 若收益仅来自初始化，明确披露（V3 `G` 组继续检验常驻门正则） |
+| 历史候选 · H6 跨帧几何谱旋转补盲 | 已知遮挡真值、真实重现区域以及错误对应负对照 | **V3-D001 前置离线否决**：弱点仅 `0.579%` 且随机错配旋转优于真刚体旋转，暂停整窗谱补盲 |
+| **V3 · H7a–H7d 低阶外观去过拟合与锚点局部时空/应变蒙皮** | `H` 优于 `A` 及免费截阶 `A↓1`（含 3D 几何尾部）；`HS` 不引起外环膨胀；`T2/HST2/T_psd` 优于静态 `Tstat` 与乱序 `Tperm`，且在真实背景 N3DV 同向成立 | 若 `H ≤ A↓1` 只作低成本颜色基准；若 `T2/T_psd ≤ Tstat` 撤回局部动态机制主张 |
+| V4（条件触发）· H8a/H8b 死槽互斥回收与跨帧匹配骨架路由 | 仅当 V3 证实零贡献槽/跨时梯度冲突集中，或离线 RoMa 留一重投影误差降 `≥10%` 且 Stage-1 错轨主导时立项 | 若普通均匀分段或纯匹配置信度已等效，撤回选择/路由创新 |
+| V5 · H5 反向反馈 | 固定正向模型后独立验证 Skins 回写收益 | 当前只保留接口，顺延至投稿后 |
 
 ## 4. 分版本路线与收束记录
 
@@ -51,7 +51,9 @@
 
 全图 PSNR 与前景走势相反，共识深度中位数较好而尾部较差。Joints 是运动锚点，其渲染深度无法直接证明跟踪精度。前景差距可能涉及半径、尺度、错误绑定、遮挡或时间窗，需逐项检验。低活跃槽位比例也不能直接换算为加速比。arc4 的视锥裁切、窄弧及孤立邻域数值故障保留为失败案例。
 
-### V2 · 单帧方向可观测性与正向双层优化
+### V2 · 单帧方向可观测性与正向双层优化（已收尾封版，截至 V2-D011 / V2-C014）
+
+> **V2 归档结论（2026-12-28）**：详见 [results_v2.md](experiments_v2/docs/results_v2.md)、[d010_metrics.md](experiments_v2/docs/d010_metrics.md) 与 [d010_mechanisms.md](experiments_v2/docs/d010_mechanisms.md)。Actor4 13 组终点统一评分表明：M2 初值方向修正仅占后续拟合修正的 `0.292%`，全图微升来自近白区而前景反降；M3 同源四视角下“Joint 弱、Skin 强且门开”仅占 `0.327%`，局部梯度相对总梯度改变量中位仅 `1.76×10⁻⁵`。保留 `A-safe` 与缓存/恢复工程设施，不冻结单帧方向算子为主方法。以下保留 V2 原始设计记录。
 
 **边界。** 允许逐帧历史、速度、ARAP、持续 ID 和原有时域窗口。邻帧观测形成新纠偏目标归入 V3。禁止 Skins 回写 Joints。
 
@@ -74,26 +76,25 @@ $$
 - **H3** 同骨架同种子比较 Seed-only、A0 固定邻居、A 动态邻居、A-Unbounded 去硬界和 V2-Confidence。**H2** 关闭整个时间不透明度窗，强制常驻并冻结无效参数和相关正则。
 - **进入 V3 的条件** 至少一层方向机制在开发集优于强标量和错向，公开数据流程可用，且邻帧有可信补充的区域承担可观误差。若未满足，优先巩固 V2，保留负结果。
 
-### V3 · H6 跨时刻互补观测与局部几何恢复
+### V3 · H7 稀疏视角外观去过拟合、公平空间解锁与锚点局部非刚性蒙皮（当前阶段，V3-D001）
 
-先冻结 V2，在独立副本做解析恢复。以持久局部对应和相对旋转近似运动雅可比 $J_{t\to k}$。估计其他时刻对当前弱子空间的补充
+详见 [overview_v3.md](experiments_v3/docs/overview_v3.md)、[plan_v3.md](experiments_v3/docs/plan_v3.md)、[method_v3.md](experiments_v3/docs/method_v3.md)、[experiments_v3.md](experiments_v3/docs/experiments_v3.md) 与 [implementation_v3.md](experiments_v3/docs/implementation_v3.md)。
 
-$$
-H_{\mathrm{add},t}=\sum_{k\ne t}\omega_{tk}J_{t\to k}^{\top}H_kJ_{t\to k}.
-$$
+**前置转向依据（2026-12-28 只读诊断）**：
+1. **原 H6 跨帧几何谱旋转补盲离线否决**：对 `A-safe` 42 帧共 `620,508` 个关节点帧实测，弱轴响应 `<0.3` 仅 `3,591` 个（`0.579%`）；跨其余 41 帧搬运提至 `≥0.6` 时，随机错配旋转（`2,366–2,397`）高于八邻域 SVD 刚体旋转（`1,946`），暂停纯几何谱滑窗重训。
+2. **新瓶颈锁定**：冻结 `A-safe→A` 仅在渲染输出将 `SH3` 截为 `SH1`（`A↓1`），训练前景降 `3.1282 dB`，开发四机前景升 **`+0.4222 dB`**、56 号机升 **`+0.8909 dB`**（168/168 图改善）；同时原模型存在 `0.5×2.0=1.0` 尺度隐式封顶（正饱和槽占训练 $T\alpha$ 的 `33.16%`）、`43.98%` 槽位全训练图零 $T\alpha$ 贡献，且固定八邻边对数长度变化需一二次非单调基才能解释 `71.55%` 的时间方差。
 
-信息量增加不直接给出位置。令 $P_t$ 投影到当前弱方向，$r_k$ 为邻帧训练观测残差，$A_k$ 为其位置导数。以可信度和运动传递误差调整权重，求解有界修正 $P_t\Delta x$。
+**V3 五天多设备筛选核心设计**：
+- **H7a（外观去过拟合与梯度重分配）**：Stage-1 保持 SH3，Stage-2 训练期锁定活跃球谐上限为 `SH1`（`H`），同父同预热对比原版 `A` 与零成本渲染截阶 `A↓1`，跨 Actor4 与 N3DV（`cook_spinach`、`flame_steak` 前 50 帧，四机 `1/10/13/20`）检验画质与 3D 几何尾部变化。
+- **H7b（斜率匹配空间解锁与门控释放）**：用 $b_c(x)=c\tanh(x/c)$ 在匹配零点斜率与物理正则代价下放宽正向尺度上限至 `4×`（`S / HS`）、位置至 `1.0×spacing`（`P / PS`），并在 `G` 组撤除 `1 - gate` 常驻正则；以轮廓内外 `5 px` 窄带 MSE 与 3D 共识 P90 严防虚胖刷分。
+- **H7c（锚点局部连续时间与姿态应变蒙皮）**：在固定 120k 预算与单槽零换槽风险下，公平对决同参数量（每槽 6 标量零初始化）的**正交一二次时间基（`T2 / HST2`）**与 **stop-grad 稳健骨架邻域应变驱动蒙皮（`T_psd`）**，配齐 `Tstat`（静态同参数）、`Tperm`（时间乱序）与 `Tlin` 反证对照。
+- **H7d（真实背景公开基准与先验离线摸底）**：剥离 V2 冻结场谱分解开销并开启原生 `SkinTrainer` 内存缓存，调度 Linux `3×3090`（Actor4）、Windows `5090D`（N3DV 双场景）与本地 `5080`（同划分 `FTGS++` 外部靶标 + 离线 12 帧对训练机留一 RoMa 重投影验证）。
 
-$$
-\min_{\Delta x}\sum_{k\ne t}\omega_{tk}
-\|r_k+A_kJ_{t\to k}P_t\Delta x\|_{\Omega_k}^2+\lambda\|\Delta x\|^2.
-$$
+### V4 · H8 条件触发的容量回收与跨帧匹配骨架纠偏（待 V3 筛选后裁决）
 
-优先使用独立邻域估计运动，避免错误点回投自身。先比较已知运动与估计运动，再分开验证 Joints 修正和固定骨架下的 Skins 纠偏。全窗均弱、错配、拓扑突变时回退。使用未来帧的版本称为离线恢复，预测结论须另做仅历史输入的实验。
+本轮不在线执行带时间窗的多图元 MCMC 换槽（避免 $b^2 u(1-u)$ 透射率失配与无人值守恢复风险），也不默认重训 Stage-1 匹配分支。仅当 V3 终点统计证实零贡献死槽与跨时段梯度冲突集中时，在 V4 单点测试离散帧互斥锚点分裂；仅当 N3DV 暴露 Stage-1 严重错轨且离线 RoMa 留一重投影误差中位降幅 `≥ 10%` 时，在 V4 启动不确定度路由跨帧匹配骨架纠偏。
 
-依次对比冻结 V2、普通平滑、可信邻居传播、等强度跨帧融合、真方向融合及可信度筛选。以重复当前帧、错误对应和打乱方向作负对照。分别报告可靠区、可恢复区和持续不可见区。仅在真实恢复误差降低、可靠区域稳定且跨场景可重复时纳入主稿。
-
-### V4 · H5 可选反馈
+### V5 · H5 可选反向反馈
 
 预留帧号、稳定 ID、坐标系、局部映射、观测矩阵、残差、版本和来源字段。Skins 反向修正 Joints 需独立立项验证，默认投稿后启动。
 
@@ -101,10 +102,11 @@ $$
 
 | 时段 | 主要成果 |
 |---|---|
-| 2026 年 12 月至 2027 年 1 月底 | Actor4 Bass dense / ring8 / ring4，区分随机与训练相机 RoMa 初始化。完成 V2 核心归因，启动公开基线并诊断跨时互补性 |
-| 2 月 | 冻结 V2，推进公开多场景验证及 V3 解析恢复。若 V2 证据不足，优先修复并缩减 V3 |
-| 3 月上旬 | 锁定方法与评测协议，完成主表、复验、效率统计及失败分析 |
-| 3 月中下旬 | 完成论文、图表和补充材料。内部节奏随官方日期调整 |
+| 2026 年 12 月底至 2027 年 1 月上旬 | 完成 V1/V2 归档；完成 `V3-C001` 编码验收与五天三机（`3×3090 + 5090D + 5080`）双域筛选，按预注册门槛锁定唯一论文主方法 |
+| 1 月中下旬 | 围绕锁定主方法冻结全部超参数（如有必要完成单点 V4 补充与合成几何真值核验），打通 N3DV 300 帧全长与 `4C4D / FTGS++` 同协议评测 |
+| 2 月 | 完成 N3DV 六场景×300 帧四视角主表、八视角鲁棒性扩展、Actor4 正式留出十机与 DanceSmash 验证，核心消融跑满 17/41/73 三独立根种子 |
+| 3 月上旬 | 锁定主表协议、效率开销统计（耗时、显存、活跃图元、FPS）及失败案例/窄带分解图 |
+| 3 月中下旬 | 完成论文、图表和补充材料，执行投稿前格式与数据溯源审计 |
 
 公开带背景主表优先 Neural 3D Video（DyNeRF / Plenoptic Video，同一数据只计一次），对齐 [4C4D 官方划分](https://github.com/yangzf-1023/4C4D) 的四视角任务，八视角为自定义扩展。追加 DanceSmash 或 HiFi4G 检验大形变与遮挡。优先对比 DualGS、FreeTimeGS++、4C4D、Multi4D，按资源补 SC-GS 或 4DGS。区分原生训练配方与共同初始化，审计首帧和逐帧点云、背景、颜色校正、图元预算、训练损失与预处理成本。
 
@@ -149,6 +151,7 @@ $$
   - 文档：[experiment_execution_v1.md](experiments_v1/docs/experiment_execution_v1.md)（真实执行与论文参考结论） · [actor4_bass_h0_h1_v1.md](experiments_v1/docs/actor4_bass_h0_h1_v1.md)（实验设定与命令） · [plan_train_v1.md](experiments_v1/docs/plan_train_v1.md)（两阶段训练设计） · [implementation_v1.md](experiments_v1/docs/implementation_v1.md)（代码改动与恢复索引 `V1-Cxxx`） · [review_v1.md](experiments_v1/docs/review_v1.md)
   - 脚本：[experiments_v1/scripts/](experiments_v1/scripts/)（`actor4_bass_v1.py`、`eval_v1_geometry.py`、`prepare_roma_stage1_init.py`、`export_ftgspp_ply.py`、`run_actor4_bass_v1.ps1`、`run_gap2_roma_init.ps1`）
   - 结果：[eval/results.md](../../output/DualRep_Dual/actor4_bass_v1_074_115/eval/results.md)
-- **V2 文档**　项目负责人可先读[实验总览](experiments_v2/docs/overview_v2.md)，了解实验路线、当前进度、假设验证状态与重大决策依据。专项入口为[研究计划](experiments_v2/docs/plan_v2.md)、[数学方法](experiments_v2/docs/method_v2.md)、[实验协议](experiments_v2/docs/experiments_v2.md)和[实现索引](experiments_v2/docs/implementation_v2.md)。
-- **V3 归档计划** 在 `experiments_v3/` 单列 H6 的数据划分、对应来源、运动误差与恢复实验。V4 暂不建训练分支。
+- **V2 归档（`experiments_v2/`，已封版）**：项目负责人结论见 [results_v2.md](experiments_v2/docs/results_v2.md)（配套 [指标分层](experiments_v2/docs/d010_metrics.md) · [机制证据](experiments_v2/docs/d010_mechanisms.md) · [缓存性能](experiments_v2/docs/d010_performance.md) · [断点恢复](experiments_v2/docs/d010_resume.md) · [任务调度](experiments_v2/docs/d010_scheduling.md)）；设计历程见 [实验总览](experiments_v2/docs/overview_v2.md)、[研究计划](experiments_v2/docs/plan_v2.md)、[数学方法](experiments_v2/docs/method_v2.md)、[实验协议](experiments_v2/docs/experiments_v2.md) 和 [实现索引](experiments_v2/docs/implementation_v2.md)。
+- **V3 当前主线（`experiments_v3/`，V3-D001 立项）**：负责人先读 [V3 实验总览](experiments_v3/docs/overview_v3.md)；专项文档为 [V3 研究计划](experiments_v3/docs/plan_v3.md)、[V3 方法说明](experiments_v3/docs/method_v3.md)、[V3 实验方案](experiments_v3/docs/experiments_v3.md) 与 [V3 实现蓝图及出发前验收单](experiments_v3/docs/implementation_v3.md)；多机队列清单为 [priority_v3.csv](experiments_v3/docs/priority_v3.csv) 与 [matrix_v3.csv](experiments_v3/docs/matrix_v3.csv)。
+- **V4 / V5 预留**：视 V3 五天筛选结果按需建立 `experiments_v4/`（容量回收或 Stage-1 跨帧匹配路由）；H5 反向反馈顺延至 V5，暂不建训练分支。
 - **仓库约定**：[根目录 AGENTS.md](../../AGENTS.md) · [DualRep_Dual/AGENTS.md](../../DualRep_Dual/AGENTS.md) · [utils/AGENTS.md](../../utils/AGENTS.md)
