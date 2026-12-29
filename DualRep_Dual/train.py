@@ -39,7 +39,10 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     overrides = {"data": {"source_path": args.source_path}} if args.source_path is not None else {} # record some specific params from CLI
-    config = load_config(args.config, overrides) # load the config file and apply overrides to replace the default values with the ones provided by the CLI
+    config = load_config(args.config, overrides)
+    if config.train.v3_protocol:
+        raise ValueError('Use DualRep_Dual.v3.single or the V3 queue; legacy CLI has no V3 split/parent receipt gates')
+    # # load the config file and apply overrides to replace the default values with the ones provided by the CLI
     run = args.model_path.resolve() # a Path object representing the output model/run directory, resolved to an absolute path
 
     # Identify the checkpoint type before choosing which stages to execute.

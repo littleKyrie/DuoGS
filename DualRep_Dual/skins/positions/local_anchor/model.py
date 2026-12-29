@@ -8,6 +8,7 @@ from torch import nn
 from DualRep_Dual.core.types import SpatialState
 from DualRep_Dual.skins.positions.base import PositionStrategy
 from DualRep_Dual.utils.geometry import quaternion_product, rotation_vector_quaternion
+from DualRep_Dual.v3.basis import bounded, upper_bounded, local_code, make_basis
 from .losses import local_regularizers
 from .mapping import LocalMapping
 from .config import LocalAnchorConfig
@@ -44,6 +45,13 @@ class LocalAnchor(PositionStrategy):
         self.register_buffer("radius", seeds.spacing.clone() * config.offset_radius)
         self.register_buffer("base_log_scales", seeds.log_scales.clone())
         # Provider/mapping/seed data are plain CPU objects, not module buffers moved by .to().
+        self.basis_digest = None
+        if config.temporal_offset_mode != "none":
+            basis, self.basis_digest = make_basis(config.temporal_offset_mode, sequence, n, config.temporal_basis_seed)
+            self.register_buffer("temporal_basis", basis, persistent=False)
+            if config.temporal_offset_mode == "psd":
+                self.register_buffer("temporal_owner", owners.clone(), persistent=False)
+            self.temporal_coeff = nn.Parameter(torch.zeros(n, basis.shape[-1], 3))
         self.mapping = LocalMapping(sequence, seeds, config, memory)
 
     def evaluate(self, frame):
@@ -51,7 +59,7 @@ class LocalAnchor(PositionStrategy):
         device = self.offset.device
 
         # Bound the local offset before transporting it into the current world frame.
-        delta = self.radius / math.sqrt(3) * self.offset.tanh()
+        delta = self.radius / math.sqrt(3) * bounded(local_code(self, frame), self.config.position_bound_scale)
         transform = mapping.offset_transform.to(device)
         baseline = mapping.baseline.to(device)
         residual = torch.einsum("nij,nj->ni", transform, delta)
@@ -60,17 +68,17 @@ class LocalAnchor(PositionStrategy):
         # Apply rotation and scale corrections within their respective bounds.
         angle = self.rotation.tanh() * math.radians(self.config.max_rotation_degrees) / math.sqrt(3)
         q = quaternion_product(mapping.rotations.to(device), rotation_vector_quaternion(angle))
-        scales = (self.base_log_scales + self.config.max_log_scale * self.scale.tanh()).exp()
+        scales = (self.base_log_scales + self.config.max_log_scale * upper_bounded(self.scale, self.config.scale_upper_bound_scale)).exp()
         return SpatialState(
             baseline + residual,
             torch.nn.functional.normalize(q, dim=-1),
-            scales, baseline, local
+            scales, baseline, local, frame
         )
 
-    def regularizers(self):
+    def regularizers(self, frame=None):
         terms = local_regularizers(
-            self.offset.tanh() / math.sqrt(3),
-            self.scale.tanh(),
+            bounded(local_code(self, frame), self.config.position_bound_scale) / math.sqrt(3),
+            upper_bounded(self.scale, self.config.scale_upper_bound_scale),
             self.rotation.tanh() / math.sqrt(3)
         )
         return {"position/" + name: self.config.loss_weights[name] * value for name, value in terms.items()}
@@ -89,7 +97,7 @@ class LocalAnchor(PositionStrategy):
 
     def optimizer_groups(self):
         return [
-            dict(params=[parameter], lr=self.config.lrs[name], name="position." + name)
+            dict(params=[parameter], lr=self.config.lrs['offset' if name == 'temporal_coeff' else name], name="position." + name)
             for name, parameter in self.named_parameters() if parameter.requires_grad
         ]
 
@@ -107,5 +115,5 @@ class LocalAnchor(PositionStrategy):
                 "offset_radius_ratio_max": relative.max().item(),
                 "offset_radius_ratio_mean": relative.mean().item(),
                 "mapping_fallback_fraction": mapping.fallback.float().mean().item(),
-                "scale_ratio_max": (self.config.max_log_scale * self.scale.tanh()).exp().max().item()
+                "scale_ratio_max": (self.config.max_log_scale * upper_bounded(self.scale, self.config.scale_upper_bound_scale)).exp().max().item()
             }

@@ -84,7 +84,7 @@ def reconstruction_losses(prediction, target, config, perceptual=None):
 
 
 def regularization_losses(model, state, time, neighbor_state=None):
-    terms = model.position.regularizers()
+    terms = model.position.regularizers(state.frame) if getattr(model.position, 'basis_digest', None) else model.position.regularizers()
 
     # Merge common and strategy losses; detach time weights in the opacity penalty.
     terms["opacity"] = (model.appearance.opacity.sigmoid() * model.appearance.temporal_opacity(time).detach()).mean()
@@ -101,8 +101,10 @@ def weighted_loss(terms, config):
     )
 
 
-def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record_vram=False):
+def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record_vram=False, stop_at=None, on_replay_restore=None, on_replay_pause=None):
     """Real training entry point. Logic checks never call this function."""
+    if stop_at is not None and not 0 < stop_at <= config.train.iterations:
+        raise ValueError('Invalid stop step for frozen training schedule')
     device = torch.device(config.train.device)
     if device.type != "cuda" or not torch.cuda.is_available():
         raise RuntimeError("DuoGS rasterization requires a CUDA training environment")
@@ -137,6 +139,10 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
     if resume_checkpoint:
         start = recovery.restore_state(payload, SkinRestoreContext(config, optimizer, scheduler))
     output.mkdir(parents=True, exist_ok=True)
+    if resume_checkpoint and config.train.v3_protocol:
+        from DualRep_Dual.v3.recovery import recover_log,repair_endpoints
+        repair_endpoints(output/'checkpoints',start)
+        recover_log(output,start)
     perceptual = None
     if config.train.losses["perceptual"]:
         import lpips
@@ -144,6 +150,9 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
     if resume_checkpoint:
         # Optional metric construction can consume RNG; restore only after all setup.
         restore_rng(payload["rng"])
+        if on_replay_restore is not None:
+            on_replay_restore(payload, recovery.capture_state(SkinCaptureContext(
+                model,joint_trajectory,config,start,optimizer,scheduler)))
         del payload
     if not resume_checkpoint:
         recovery.save(output / "init_skins.pt", SkinCaptureContext(
@@ -156,8 +165,10 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
         torch.cuda.reset_peak_memory_stats(device)
     
     # Training loop
+    import time as wall_time
+    last_clock = wall_time.perf_counter()
     with (output / "train_log.jsonl").open("a", encoding="utf-8") as log:
-        for iteration in range(start + 1, config.train.iterations + 1):
+        for iteration in range(start + 1, (stop_at or config.train.iterations) + 1):
             frame = random.choice(joint_trajectory.frames)
             name = random.choice(dataset.train_names)
             camera, target = dataset.camera(frame, name, device)
@@ -202,6 +213,11 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
                     loss=float(loss.detach()),
                     terms={k: float(v.detach()) for k, v in terms.items()}
                 )
+                if config.train.v3_protocol and record_vram:
+                    torch.cuda.synchronize(device)
+                    clock = wall_time.perf_counter()
+                    record["wall_seconds"] = clock - last_clock
+                    last_clock = clock
                 if record_vram:
                     record.update(
                         cuda_peak_allocated=torch.cuda.max_memory_allocated(device),
@@ -213,10 +229,26 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
             del camera, target, rendered, view, state, neighbor, terms, loss
 
             # Verify trajectory provenance before saving the complete training state.
-            if iteration % config.train.checkpoint_every == 0 or iteration == config.train.iterations:
+            if iteration % config.train.checkpoint_every == 0 or iteration in (stop_at, config.train.iterations):
                 joint_trajectory.verify_integrity()
-                recovery.save(
-                    output / "checkpoints" / f"step_{iteration:06d}.pt",
-                    SkinCaptureContext(model, joint_trajectory, config, iteration, optimizer, scheduler))
+                capture = SkinCaptureContext(model, joint_trajectory, config, iteration, optimizer, scheduler)
+                directory = output / "checkpoints"
+                if config.train.v3_protocol:
+                    from DualRep_Dual.v3.recovery import save_boundary
+                    save_boundary(directory,recovery,capture,permanent=iteration in (500,15000,30000))
+                    # Explicit diagnostic-only handshake at a committed boundary for forced process termination.
+                    import os
+                    if os.environ.get('DUALREP_V3_DIAGNOSTIC_PAUSE')==str(iteration):
+                        import tempfile
+                        if Path(tempfile.gettempdir()).resolve() not in Path(run).resolve().parents:
+                            raise RuntimeError('Diagnostic pause requires a temporary run')
+                        from DualRep_Dual.utils.io import atomic_json,file_hash
+                        if on_replay_pause is not None:on_replay_pause(directory/'latest_resume.pt')
+                        atomic_json(output/'diagnostic_paused.json',dict(step=iteration,sha256=file_hash(directory/'latest_resume.pt')))
+                        while True:wall_time.sleep(.1)
+                else:
+                    recovery.save(directory / f"step_{iteration:06d}.pt", capture)
     joint_trajectory.verify_integrity()
+    if config.train.v3_protocol:
+        return output / 'checkpoints' / 'latest_resume.pt'
     return output / "checkpoints" / f"step_{config.train.iterations:06d}.pt"

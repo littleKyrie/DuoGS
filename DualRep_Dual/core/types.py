@@ -83,3 +83,4 @@ class SpatialState:
     scales: Tensor
     baseline_xyz: Tensor
     local_residual: Tensor
+    frame: int | None = None

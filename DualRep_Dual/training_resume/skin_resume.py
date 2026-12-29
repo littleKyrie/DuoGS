@@ -35,8 +35,18 @@ class SkinRestoreContext:
 
 
 def training_signature(config):
-    state = config.state()
+    return signature_from_state(config.state())
+
+
+def signature_from_state(raw):
+    # Preserve foreign path text for evaluation of verified imported checkpoints.
+    import copy
+    state = copy.deepcopy(raw)
     training = {k: v for k, v in state["train"].items() if k not in ("device", "log_every", "checkpoint_every")}
+    # Legacy signatures predate V3; preserve exact verification of historical data.
+    if not training.get("v3_protocol") and state["skins"].get("active_sh_cap") is None:
+        training.pop("v3_protocol", None)
+        state["skins"].pop("active_sh_cap", None)
     return object_hash(dict(data=state["data"], skins=state["skins"], train=training))
 
 
@@ -49,6 +59,7 @@ class SkinTrainingResume(TrainingResume):
         return dict(
             format=self.checkpoint_format,
             version=1,
+            **(dict(v3_basis_digest=model.position.basis_digest, v3_warmup_sha256=getattr(model, 'v3_warmup_sha256', None)) if context.config.train.v3_protocol else {}),
             step=int(context.step),
             config=context.config.state(),
             training_signature=training_signature(context.config),
@@ -74,6 +85,10 @@ class SkinTrainingResume(TrainingResume):
             raise ValueError("Checkpoint belongs to a different joints archive")
         if context.expected_config is not None and training_signature(context.expected_config) != payload["training_signature"]:
             raise ValueError("Resume configuration differs from the saved algorithm/data/schedule")
+        if payload['config']['train'].get('v3_protocol') and (payload['config']['skins'].get('active_sh_cap') is None or 'v3_basis_digest' not in payload):
+            raise ValueError('Incomplete V3 SH/basis provenance')
+        if signature_from_state(payload['config']) != payload['training_signature']:
+            raise ValueError('Saved configuration signature mismatch')
         if context.require_training:
             if any(payload.get(name) is None for name in ("optimizer", "scheduler", "rng")):
                 raise ValueError("Checkpoint does not contain resumable optimizer/scheduler/RNG state")
@@ -105,6 +120,8 @@ class SkinTrainingResume(TrainingResume):
         )
         if spatial.schema_version != position["schema_version"]:
             raise ValueError("Position strategy schema is incompatible; use an explicit converter")
+        if config.train.v3_protocol and spatial.basis_digest != payload['v3_basis_digest']:
+            raise ValueError('Temporal basis digest mismatch')
         spatial.load_state_dict(position["state"], strict=True)
 
         # Preserve the original tensor layout and model construction order.
@@ -114,7 +131,9 @@ class SkinTrainingResume(TrainingResume):
             state["opacity"], state["times"], config.skins, joint_trajectory.max_time
         )
         appearance.load_state_dict(state, strict=True)
-        return SkinSystem(spatial, appearance).to(device), config, payload
+        model = SkinSystem(spatial, appearance).to(device)
+        model.v3_warmup_sha256 = payload.get('v3_warmup_sha256')
+        return model, config, payload
 
     def restore_state(self, payload, context: SkinRestoreContext):
         self.validate_header(payload)

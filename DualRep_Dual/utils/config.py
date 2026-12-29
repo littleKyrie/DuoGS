@@ -44,6 +44,7 @@ class SkinConfig:
     budget: int = 120000
     keyframe_stride: int = 1
     sh_degree: int = 3
+    active_sh_cap: int | None = None  # Absent in V1/V2; inherit storage degree.
     seed_radius: float = 0.25
     scale_factor: float = 0.5
     position: dict = field(default_factory=dict)  # opaque, validated by selected strategy
@@ -55,6 +56,7 @@ class SkinConfig:
 
 @dataclass
 class TrainConfig:
+    v3_protocol: bool = False
     device: str = "cuda"
     seed: int = 0
     iterations: int = 30000
@@ -98,7 +100,11 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
 
     def state(self):
-        return asdict(self)
+        raw=asdict(self)
+        # The historic full-config signature (including V2 binding) predates these defaults.
+        if not self.train.v3_protocol and self.skins.active_sh_cap is None:
+            raw['train'].pop('v3_protocol');raw['skins'].pop('active_sh_cap')
+        return raw
 
     def validate(self):
         d, j, s, t, m = self.data, self.joints, self.skins, self.train, self.memory
@@ -131,6 +137,10 @@ class Config:
         # Validate the shared skin budget, seeding, and temporal widths.
         if s.budget < 1 or s.keyframe_stride < 1 or not 0 <= s.sh_degree <= 3:
             raise ValueError("Invalid skin budget, keyframe stride or SH degree")
+        if s.active_sh_cap is not None and (type(s.active_sh_cap) is not int or not 0 <= s.active_sh_cap <= s.sh_degree):
+            raise ValueError('active_sh_cap must be 0..sh_degree')
+        if type(t.v3_protocol) is not bool or (t.v3_protocol and (s.sh_degree != 3 or s.active_sh_cap is None)):
+            raise ValueError('V3 requires SH3 storage and explicit active_sh_cap')
         if not isinstance(s.position, dict):
             raise ValueError("skins.position must be a strategy-specific mapping")
         if min(s.scale_factor, s.sigma_init, s.min_sigma) <= 0 or s.seed_radius < 0:
@@ -185,11 +195,11 @@ def load_config(path=None, overrides=None):
         if not isinstance(data, dict):
             raise ValueError("Configuration must be a mapping")
         parent = data.pop("extends", None)
-        initial = read(filename.parent / parent, visited | {filename}) if parent else Config().state()
+        initial = read(filename.parent / parent, visited | {filename}) if parent else asdict(Config())
         return merge(initial, data)
 
     # Merge defaults, inherited settings, and overrides into configuration objects.
-    state = read(path, set()) if path else Config().state()
+    state = read(path, set()) if path else asdict(Config())
     state = merge(state, overrides or {})
     classes = {f.name: type(getattr(Config(), f.name)) for f in fields(Config)}
     config = Config(**{name: cls(**state[name]) for name, cls in classes.items()})

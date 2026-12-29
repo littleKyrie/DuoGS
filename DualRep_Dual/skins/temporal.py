@@ -19,6 +19,7 @@ class TemporalAppearance(nn.Module):
         self.sh_degree = math.isqrt(features.shape[1])-1
         if (self.sh_degree + 1) ** 2 != features.shape[1]:
             raise ValueError("Invalid SH coefficient count")
+        self.active_sh_cap = self.sh_degree if config.active_sh_cap is None else config.active_sh_cap
         self.sh_dc = nn.Parameter(features[:, :1].clone())
         self.sh_rest = nn.Parameter(features[:, 1:].clone())
         self.opacity = nn.Parameter(opacity_logits.clone())
@@ -86,5 +87,5 @@ class SkinSystem(nn.Module):
             state,
             self.appearance.opacity_at(sequence.time(frame)),
             self.appearance.features(),
-            self.appearance.sh_degree if sh_degree is None else sh_degree
+            self.appearance.active_sh_cap if sh_degree is None else min(sh_degree, self.appearance.active_sh_cap)
         ), state

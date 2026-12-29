@@ -11,6 +11,10 @@ class LocalAnchorConfig:
     offset_radius: float = 0.25
     max_log_scale: float = 0.69314718056
     max_rotation_degrees: float = 15.0
+    position_bound_scale: float = 1.0
+    scale_upper_bound_scale: float = 1.0
+    temporal_offset_mode: str = 'none'
+    temporal_basis_seed: int = 17
     k: int = 8
     candidate_hops: int = 2
     candidate_limit: int = 64
@@ -39,9 +43,13 @@ class LocalAnchorConfig:
             raise ValueError("Candidate pool must contain at least k entries")
 
         # Validate the neighbor mode, spatial support, and correction bounds.
+        if value.temporal_offset_mode not in ("none", "t2", "tlin", "ttie", "tstat", "tperm", "psd"):
+            raise ValueError("Unknown frozen temporal basis")
+        if type(value.temporal_basis_seed) is not int or not 0 <= value.temporal_basis_seed < 2**32:
+            raise ValueError("Invalid private basis seed")
         if value.neighbor_mode not in ("dynamic", "fixed"):
             raise ValueError("neighbor_mode must be dynamic or fixed")
-        for name in ("offset_radius", "weight_radius", "support_radius", "max_blend_drift"):
+        for name in ("position_bound_scale", "scale_upper_bound_scale", "offset_radius", "weight_radius", "support_radius", "max_blend_drift"):
             item = getattr(value, name)
             if not math.isfinite(item) or item <= 0:
                 raise ValueError("Invalid local anchor radius: " + name)

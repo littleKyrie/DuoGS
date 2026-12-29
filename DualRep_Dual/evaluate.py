@@ -26,6 +26,7 @@ def main(argv=None):
     parser.add_argument("--export-ply", action="store_true")
     parser.add_argument("--export-legacy", action="store_true",
                         help="Bake ckt/ plus cfg_args/cameras.json and viewer startup PLYs")
+    parser.add_argument('--eval-sh-degree', type=int, choices=(0,1,2,3), help='Lower evaluation readout only')
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--lpips", action="store_true", help="Also evaluate LPIPS when rendering; requires lpips weights")
     parser.add_argument("--split", choices=("train", "eval", "all"), default="eval")
@@ -53,6 +54,8 @@ def main(argv=None):
     joint_trajectory.verify_integrity()
     model, config, payload = SkinTrainingResume().load_model(args.checkpoint, joint_trajectory, device)
     model.eval()
+    if args.eval_sh_degree is not None and args.eval_sh_degree > model.appearance.active_sh_cap:
+        raise ValueError('Readout exceeds trained cap')
     frames = args.frames or joint_trajectory.frames
     if len(set(frames)) != len(frames) or any(f not in joint_trajectory.frames for f in frames):
         raise ValueError("Requested frames must be unique observed frames")
@@ -87,6 +90,7 @@ def main(argv=None):
     report = dict(
         checkpoint_step=payload["step"],
         position_strategy=model.position.strategy_id,
+        **(dict(active_sh_cap=model.appearance.active_sh_cap,evaluation_sh_degree=args.eval_sh_degree if args.eval_sh_degree is not None else model.appearance.active_sh_cap,export_sh_storage=3,exported_inactive_terms='zero_padded') if config.train.v3_protocol else {}),
         frame_diagnostics=[],
         image_metrics=[],
         trajectory_accuracy=None,
@@ -98,7 +102,7 @@ def main(argv=None):
     )
     with torch.no_grad():
         for frame in frames:
-            view, _ = model.at(frame, joint_trajectory)
+            view, _ = model.at(frame, joint_trajectory, args.eval_sh_degree)
             record = dict(frame=frame, time=joint_trajectory.time(frame), **time_diagnostics(model, joint_trajectory.time(frame)))
             record.update(model.position.diagnostics(frame))
             report["frame_diagnostics"].append(record)
@@ -110,7 +114,8 @@ def main(argv=None):
                     view.get_rotation,
                     view.get_scaling.log(),
                     torch.logit(view.get_opacity.clamp(1e-7, 1 - 1e-7)),
-                    view.get_features
+                    (torch.nn.functional.pad(view.get_features[:, :(view.active_sh_degree+1)**2],(0,0,0,16-(view.active_sh_degree+1)**2))
+                     if config.train.v3_protocol else view.get_features)
                 )
 
             # Reuse the evaluated spatial state across camera views.

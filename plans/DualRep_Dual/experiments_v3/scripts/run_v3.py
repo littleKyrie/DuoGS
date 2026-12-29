@@ -1,0 +1,37 @@
+"""Portable shared-venv launcher. Dry-run does not create a worktree or output."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT=Path(__file__).resolve().parents[4]
+
+
+def git(directory,*args):
+    return subprocess.check_output(["git","-c","safe.directory="+directory.as_posix(),"-C",str(directory),*args],text=True).strip()
+
+
+def main():
+    parser=argparse.ArgumentParser(add_help=False);parser.add_argument("--revision");parser.add_argument("--execute",action="store_true")
+    a,other=parser.parse_known_args()
+    common=Path(git(ROOT,"rev-parse","--path-format=absolute","--git-common-dir")).resolve().parent
+    target=ROOT
+    if a.execute:
+        if not a.revision or not re.fullmatch("[0-9a-f]{40}",a.revision):raise ValueError("Specify the complete reviewed V3 implementation commit, not its planning base")
+        if git(common,"rev-parse",a.revision+"^{commit}")!=a.revision:raise ValueError("Commit unavailable")
+        try:git(common,"cat-file","-e",a.revision+":DualRep_Dual/v3/queue.py")
+        except subprocess.CalledProcessError:raise ValueError("Revision contains plans only; commit/review the implementation first") from None
+        target=common.parent/("DuoGS-v3-run-"+a.revision[:12])
+        if ROOT!=common and git(ROOT,"rev-parse","HEAD")==a.revision and git(ROOT,"rev-parse","--abbrev-ref","HEAD")=="HEAD":
+            target=ROOT
+        if not target.exists():git(common,"worktree","add","--detach",str(target),a.revision)
+        if (git(target,"rev-parse","--abbrev-ref","HEAD")!="HEAD" or git(target,"rev-parse","HEAD")!=a.revision or git(target,"status","--porcelain","--untracked-files=all")):
+            raise ValueError("Fixed worktree is not clean and detached; will not overwrite it")
+    python=common/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
+    env=dict(os.environ,OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="2",PYTHONDONTWRITEBYTECODE="1")
+    return subprocess.run([str(python),"-B","-m","DualRep_Dual.v3.queue",*sys.argv[1:]],cwd=target,env=env).returncode
+
+
+if __name__=="__main__":sys.exit(main())
