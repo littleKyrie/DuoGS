@@ -2,7 +2,7 @@
 
 ## 0. 改动索引与恢复入口
 
-最新入口见 [V3-C007 · 5090D 六项队列](#v3-c007)。
+最新入口见 [V3-C008 · 5090D 直接运行 RoMa](#v3-c008)。
 
 | 编号 | 日期 | 范围 | 影响、证据与恢复 |
 |---|---|---|---|
@@ -321,7 +321,17 @@ $gpu = (nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader).Trim()
 & .\.venv\Scripts\python.exe plans/DualRep_Dual/experiments_v3/scripts/run_v3.py --host W --all-w --execute
 ```
 
-自动固定启动时 HEAD，若多张卡则加 --gpus 指定一个 UUID。默认 --data-root F:\datasets\Neural_3D，--external-repo E:\3dgs-exp\FreeTimeGSPlusPlus，--checkpoints-dir E:\3dgs-exp\checkpoints。每场首次使用时提取训练机位并执行 RoMa 初始化，已有封印交由训练入口校验。数据准备日志在 prepare/logs 下。该场失败时保留记录并继续另一场。
+自动固定启动时 HEAD，若多张卡则加 --gpus 指定一个 UUID。C007 旧版默认 --data-root F:\datasets\Neural_3D，--external-repo E:\3dgs-exp\FreeTimeGSPlusPlus，--checkpoints-dir E:\3dgs-exp\checkpoints。每场首次使用时提取训练机位并执行 RoMa 初始化，已有封印交由训练入口校验。数据准备日志在 prepare/logs 下。该场失败时保留记录并继续另一场。
 
 --all-w 明确选择完整六项，不按时间预算裁剪。默认不要求硬件收据，未实测五天内能否完成。显式提供 --admission 时先校验原四项 A/H 的硬件收据与预算。仅 C 不依赖共同预热。中断后用原提交和原命令恢复，保留 failure.json 的分支需先排查。回退可沿用 --units W_CAH W_FAH 及原准入参数。
 本机 Python 入口已预览六项，V3 合成测试通过。DualRep_Dual/tests/test_v3_w_queue.py 模拟了全部完成和 Cook50 准备失败两条路径，核对了 C 无预热且 Flame50 可独立继续。未运行真实 5090D 训练。
+
+<a id="v3-c008"></a>
+
+### V3-C008 · 5090D 直接运行 RoMa（2026-12-29）
+
+沿用 C007 六项顺序和启动命令。默认读取主仓库 data/Neural_3D 下的 cook_spinach 和 flame_steak。可选 --data-root、--checkpoints-dir 在切换工作树前转换为绝对路径。若明确传 --external-repo 则仍走旧外部环境。未传时，W 机 common-grid 直接使用 DuoGS 主仓库 .venv 和 PyTorch，不运行 FTGS++。训练、分区、损失及 checkpoint 格式不变。
+
+首次准备时需要 uv、Git、FFmpeg、FFprobe 和网络。roma_setup.py 将固定的 RoMa 推理依赖装到权重目录的独立子目录，不替换训练环境中的包。权重目录默认在 DuoGS 同级 checkpoints。缺失的 roma_indoor.pth 和 dinov2_vitl14_pretrain.pth 从模型发布地址下载，按本机已核验权重 SHA256 检查，拒绝覆盖不匹配文件。匹配进程仍离线执行。已有训练封印走原校验。准备失败查对应 prepare/logs，提取和初始化日志按模块分名。
+
+本机 5080 使用真实四训练机图像、已有权重和临时目录完成两场初始化，未运行长训练。Windows 沿用 RoMa 的非 Linux 相关性计算路径。首次试验遇到 uv 默认缓存锁权限问题，改为临时缓存。合成测试发现同名日志冲突，已修复。权重下载校验使用模拟数据测试，未实测 5090D 的外网。回退到 C007 需要恢复外部环境。

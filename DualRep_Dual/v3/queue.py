@@ -232,13 +232,13 @@ def prepare_w_scene(root, scene, env, inputs):
     commands = []
     if not (target / "train_extracted.json").exists():
         commands.append(["DualRep_Dual.v3.dataset", scene, "train", str(source), str(target)])
-    commands.append(["DualRep_Dual.v3.roma", "initialize", str(target), str(repo),
+    commands.append(["DualRep_Dual.v3.roma", "initialize", str(target), *([str(repo)] if repo else []),
                      "--checkpoints-dir", str(weights), "--track-mode", "common-grid"])
     logs = target / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     for command in commands:
         cmd = [sys.executable, "-m", *command]
-        log = logs / f"prepare_{time.time_ns()}.log"
+        log = logs / f"prepare_{command[0].split('.')[-1]}_{time.time_ns()}.log"
         print(scene, command[0], log, flush=True)
         with log.open("x", encoding="utf8") as stream:
             stream.write(json.dumps(cmd) + "\n")
@@ -333,7 +333,7 @@ def main():
     group = p.add_mutually_exclusive_group()
     group.add_argument("--units", nargs="+")
     group.add_argument("--all-w", action="store_true", help="Run the four W A/H tasks followed by both independent C tasks")
-    p.add_argument("--data-root", type=Path, default=Path("F:/datasets/Neural_3D"))
+    p.add_argument("--data-root", type=Path, default=Path("data/Neural_3D"))
     p.add_argument("--checkpoints-dir", type=Path, default=Path("E:/3dgs-exp/checkpoints"))
     group.add_argument("--standalone-c", action="store_true", help="W only: foreground-only Joints and free background Gaussians")
     p.add_argument("--gpus",nargs="+")
@@ -365,7 +365,7 @@ def main():
             admit(original, json.loads(a.admission.read_text("utf8")), a.revision, "W", fixed(a.revision))
         else:
             print("Explicit six-task run without hardware receipt or budget trimming", flush=True)
-        inputs = (a.data_root.resolve(), (a.external_repo or Path("E:/3dgs-exp/FreeTimeGSPlusPlus")).resolve(),
+        inputs = (a.data_root.resolve(), a.external_repo.resolve() if a.external_repo else None,
                   a.checkpoints_dir.resolve())
         if not execute(queues, "W", a.revision, inputs=inputs):
             sys.exit(1)

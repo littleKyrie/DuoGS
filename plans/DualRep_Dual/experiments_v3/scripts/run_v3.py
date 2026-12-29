@@ -28,6 +28,23 @@ def main():
             args.extend(["--gpus", cards[0]])
         print("W revision", a.revision, flush=True)
     common=Path(git(ROOT,"rev-parse","--path-format=absolute","--git-common-dir")).resolve().parent
+    if "--all-w" in args:
+        # Resolve user paths before switching cwd to the clean experiment checkout.
+        for flag, default in (("--data-root", common/"data/Neural_3D"),
+                              ("--checkpoints-dir", common.parent/"checkpoints"),
+                              ("--external-repo", None)):
+            for index, item in enumerate(args):
+                if item == flag:
+                    if index + 1 >= len(args) or args[index+1].startswith("--"):
+                        parser.error(f"{flag} needs a directory")
+                    args[index+1] = str(Path(args[index+1]).resolve())
+                    break
+                if item.startswith(flag+"="):
+                    args[index] = flag + "=" + str(Path(item.split("=", 1)[1]).resolve())
+                    break
+            else:
+                if default is not None:
+                    args.extend([flag, str(default)])
     target=ROOT
     if a.execute:
         if not a.revision or not re.fullmatch("[0-9a-f]{40}",a.revision):raise ValueError("Specify the complete reviewed V3 implementation commit, not its planning base")

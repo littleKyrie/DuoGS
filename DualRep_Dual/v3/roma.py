@@ -21,14 +21,22 @@ CHECKPOINTS=Path(r"E:\3dgs-exp\checkpoints")
 
 
 def batch(repo, directory, model, pairs, out, dense):
-    exe=repo/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+    modules = None
+    if repo is None:
+        if not dense or model != "indoor":
+            raise ValueError("Standalone RoMa supports indoor common-grid only")
+        from DualRep_Dual.v3.roma_setup import provision
+        modules = str(provision(directory.resolve()))
+        exe = Path(sys.executable)
+    else:
+        exe=repo/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")
     if not exe.is_file():raise FileNotFoundError(exe)
     for name in ("roma_"+model+".pth","dinov2_vitl14_pretrain.pth"):
         if not (directory/name).is_file():raise FileNotFoundError(directory/name)
     spec=out/"requests.json"
-    spec.write_text(json.dumps(dict(repo=str(repo.resolve()),out=str(out.resolve()),model=model,
+    spec.write_text(json.dumps(dict(repo=str(repo.resolve()) if repo else None,modules=modules,out=str(out.resolve()),model=model,
        checkpoints_dir=str(directory.resolve()),pairs=[(str(a.resolve()),str(b.resolve())) for a,b in pairs],dense=dense)),encoding="utf8")
-    subprocess.run([str(exe.resolve()),"-I","-B",str(Path(__file__).with_name("roma_worker.py").resolve()),str(spec.resolve())],check=True)
+    subprocess.run([str(exe.absolute()),"-I","-B",str(Path(__file__).with_name("roma_worker.py").resolve()),str(spec.resolve())],check=True)
     return json.loads((out/"worker.json").read_text("utf8"))
 
 
@@ -233,7 +241,7 @@ def weak_marks(path,joints,output):
 
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("action",choices=('initialize','crossframe','weak-marks'));p.add_argument("prepare",type=Path);p.add_argument("ftgs_repo",type=Path)
+    p.add_argument("action",choices=('initialize','crossframe','weak-marks'));p.add_argument("prepare",type=Path);p.add_argument("ftgs_repo",type=Path,nargs="?")
     p.add_argument('--joints',type=Path);p.add_argument('--output',type=Path);p.add_argument('--weak-file',type=Path)
     p.add_argument('--checkpoints-dir',type=Path,default=CHECKPOINTS)
     p.add_argument('--track-mode',choices=('r3-independent','common-grid'),default='common-grid',help='N3DV only: original independent 32k samples or dense aligned pivots')

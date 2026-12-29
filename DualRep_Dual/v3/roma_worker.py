@@ -1,4 +1,4 @@
-"""Private FTGS++ venv worker. Only image filenames and match arrays cross environments."""
+"""Offline RoMa inference. The dense path needs no FTGS++ imports."""
 import argparse
 import hashlib
 import json
@@ -27,9 +27,9 @@ def load_engine(repo, directory, model):
         raise RuntimeError("Only supplied local checkpoints are permitted")
     socket.socket.connect=offline
     torch.hub.download_url_to_file=offline
-    sys.path.insert(0,str(repo.resolve()))
+    if repo is not None:
+        sys.path.insert(0,str(repo.resolve()))
     import romatch
-    from ftgspp.init.matcher import RoMaV1Matcher
     files = [directory/("roma_"+model+".pth"), directory/"dinov2_vitl14_pretrain.pth"]
     for f in files:
         if not f.is_file():raise FileNotFoundError(f)
@@ -40,8 +40,7 @@ def load_engine(repo, directory, model):
                 dinov2_weights=torch.load(files[1],map_location="cpu",weights_only=True),
                 upsample_preds=True,symmetric=True)
     raw.sample_mode="threshold"
-    obj=RoMaV1Matcher.__new__(RoMaV1Matcher);obj._model=raw.eval()
-    return obj, {f.name:digest(f) for f in files}
+    return raw.eval(), {f.name:digest(f) for f in files}
 
 
 def dense_direction(grid, field, reverse, conf, revconf, a, b):
@@ -63,15 +62,23 @@ def dense_direction(grid, field, reverse, conf, revconf, a, b):
 
 def main():
     spec=json.loads(Path(sys.argv[1]).read_text("utf8"))
-    repo=Path(spec["repo"]); out=Path(spec["out"]); target=(repo/".venv").resolve()
-    if Path(sys.prefix).resolve()!=target:raise RuntimeError("Expected the selected FTGS++ virtual environment")
+    repo = Path(spec["repo"]) if spec["repo"] else None
+    out = Path(spec["out"])
+    if repo is None:
+        sys.path.insert(0, spec["modules"])
+    elif Path(sys.prefix).resolve() != (repo/".venv").resolve():
+        raise RuntimeError("Expected the selected FTGS++ virtual environment")
     engine,weights=load_engine(repo,Path(spec["checkpoints_dir"]),spec["model"])
+    if not spec["dense"]:
+        from ftgspp.init.matcher import RoMaV1Matcher
+        wrapper = RoMaV1Matcher.__new__(RoMaV1Matcher)
+        wrapper._model = engine
     with torch.inference_mode():
         for i,(fa,fb) in enumerate(spec["pairs"]):
             with Image.open(fa) as a0,Image.open(fb) as b0:
                 a,b=a0.convert("RGB"),b0.convert("RGB")
                 if spec["dense"]:
-                    warp,conf=engine._model.match(a,b)
+                    warp,conf=engine.match(a,b)
                     if warp.ndim==4 and conf.ndim==3 and warp.shape[0]==conf.shape[0]==1:
                         warp,conf=warp[0],conf[0]
                     if warp.ndim!=3 or warp.shape[-1]!=4 or warp.shape[1]%2!=0 or warp.shape[:2]!=conf.shape:raise ValueError(f"Expected symmetric H x 2W warp; got {tuple(warp.shape)}, {tuple(conf.shape)}")
@@ -81,7 +88,7 @@ def main():
                         x,y,mask=dense_direction(g,u,v,c,d,im1,im2)
                         np.savez(out/(str(i)+"_"+str(key)+".npz"),src=x,dst=y,valid=mask)
                 else:
-                    x,y=engine.match_points(a,b,32000,background_color=None)
+                    x,y=wrapper.match_points(a,b,32000,background_color=None)
                     np.savez(out/(str(i)+".npz"),src=x.numpy(),dst=y.numpy())
     (out/"worker.json").write_text(json.dumps(dict(executable=sys.executable,model=spec["model"],
       weights=weights,seed=17,symmetric=True,upsample_preds=True,dense=spec["dense"],
