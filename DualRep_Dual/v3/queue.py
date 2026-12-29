@@ -249,7 +249,7 @@ def prepare_w_scene(root, scene, env, inputs):
             raise RuntimeError(f"Preparation failed ({result.returncode}): {log}")
 
 
-def execute(queues,host,revision,external_repo=None,admission=None,inputs=None):
+def execute(queues,host,revision,external_repo=None,admission=None,inputs=None,*,shared_bass=False):
     root=fixed(revision);epoch=None
     inventory={x.strip() for x in subprocess.check_output(["nvidia-smi","--query-gpu=uuid","--format=csv,noheader"],text=True).splitlines()}
     if not set(queues)<=inventory:raise ValueError("Missing physical GPU UUID")
@@ -260,8 +260,28 @@ def execute(queues,host,revision,external_repo=None,admission=None,inputs=None):
             old=json.loads(path.read_text())
             if old['status']=='completed' and state!='completed':raise ValueError('Refuse to overwrite completed task status')
         atomic_json(path,dict(task_id=row['task_id'],host=host,revision=revision,status=state,reason=reason))
+    def worker_env(gpu):
+        return dict(os.environ, **THREADS, CUDA_VISIBLE_DEVICES=gpu, DUALREP_V3_REVISION=revision)
+
+    def run_stage(row, base, stage, env):
+        arm = row["arm"] if stage == "skins" or row["arm"] == "C" else "A"
+        run = base / (stage if stage != "skins" else "skins/" + arm)
+        with lock(base / ".locks" / (stage + "_" + arm + ".lock"), True):
+            if (run / "failure.json").exists():
+                raise RuntimeError("Previously stopped task/parent; explicit owner repair required: " + str(run))
+            manifest = run / "run_manifest.json"
+            resume = manifest.exists() and json.loads(manifest.read_text())["status"] != "completed"
+            cmd = [sys.executable, "-m", "DualRep_Dual.v3.operations", row["scene"], stage,
+                   "--arm", arm, "--seed", str(row["seed"]), "--revision", revision, "--host", host, "--execute"]
+            try:
+                run_one(cmd, run, stage, env, resume)
+            except Exception as exc:
+                atomic_json(run / "failure.json", dict(status="failed", reason=str(exc), task=row["task_id"],
+                            stage=stage, gpu=env["CUDA_VISIBLE_DEVICES"], host=host, revision=revision))
+                raise
+
     def lane(gpu,rows):
-        env=dict(os.environ,**THREADS);env['CUDA_VISIBLE_DEVICES']=gpu;env['DUALREP_V3_REVISION']=revision
+        env = worker_env(gpu)
         failed={};done=[]
         preparations = {}
         with lock(root/"locks"/(gpu+".lock"),False):
@@ -301,17 +321,9 @@ def execute(queues,host,revision,external_repo=None,admission=None,inputs=None):
                         cmd=[sys.executable,"-m","DualRep_Dual.v3.external",scene,str(external_repo),str(root/SCENES[scene]/"prepare"),str(run),"--execute"]
                         run_one(cmd,run,'external',env);reusable_external(run,row,revision)
                         done.append(id_);status(row,'completed','External worker completed and endpoint verified');continue
-                    for stage in (("joints", "skins") if independent else ("joints","warmup","skins")):
-                        arm=row["arm"] if independent or stage=="skins" else "A"
-                        run=base/(stage if stage!="skins" else "skins/"+arm)
-                        with lock(base/".locks"/(stage+"_"+arm+".lock"),True):
-                            if (run/'failure.json').exists(): raise RuntimeError('Previously stopped task/parent; explicit owner repair required: '+str(run))
-                            manifest=run/"run_manifest.json";res=manifest.exists() and json.loads(manifest.read_text())["status"]!="completed"
-                            cmd=[sys.executable,"-m","DualRep_Dual.v3.operations",scene,stage,"--arm",arm,"--seed",str(seed),"--revision",revision,"--host",host,"--execute"]
-                            try:run_one(cmd,run,stage,env,res)
-                            except Exception:
-                                atomic_json(run/'failure.json',dict(status='failed',reason=str(sys.exc_info()[1]),task=id_,stage=stage,gpu=gpu,host=host,revision=revision))
-                                raise
+                    stages = ("joints", "skins") if independent else ("joints", "warmup", "skins")
+                    for stage in (("skins",) if shared_bass else stages):
+                        run_stage(row, base, stage, env)
                     done.append(id_);status(row,'completed','All frozen dependencies and branch worker completed')
                 except Exception as e:
                     failed[id_]=str(e)
@@ -322,6 +334,17 @@ def execute(queues,host,revision,external_repo=None,admission=None,inputs=None):
         return not failed
     with lock(root/'locks'/('host_'+host+'.lock'),False),ThreadPoolExecutor(max_workers=len(queues)) as pool:
         epoch=batch_epoch(root,host,revision)
+        if shared_bass:
+            # Keep parent recovery on lane zero even when a different thread starts first.
+            rows = [r for lane_rows in queues.values() for r in lane_rows]
+            if host != "L" or not rows or any((r["scene"], int(r["seed"]), r["kind"]) != ("Bass42", 17, "S2") for r in rows):
+                raise ValueError("Shared Bass42 parents require Linux seed 17 Skins arms")
+            gpu = next(iter(queues))
+            base = root / SCENES["Bass42"] / "seed_17"
+            with lock(root / "locks" / (gpu + ".lock"), False):
+                for stage in ("joints", "warmup"):
+                    print("Shared Bass42", stage, gpu, base / stage / "logs", flush=True)
+                    run_stage(rows[0], base, stage, worker_env(gpu))
         for row in matrix(host):
             if row['task_id'] not in selected and not (root/'status'/(row['task_id']+'.json')).exists():status(row,'not_admitted','Not selected in the owner-authorized admission prefix')
         outcomes=list(pool.map(lambda item:lane(*item),queues.items()))

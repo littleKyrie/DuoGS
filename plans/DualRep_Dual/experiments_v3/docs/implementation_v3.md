@@ -2,10 +2,11 @@
 
 ## 0. 改动索引与恢复入口
 
-最新入口见 [V3-C008 · 5090D 直接运行 RoMa](#v3-c008)。
+最新入口见 [V3-C009 · Linux 复用本机 V2 数据](#v3-c009) 和 [V3-C008 · 5090D 直接运行 RoMa](#v3-c008)。
 
 | 编号 | 日期 | 范围 | 影响、证据与恢复 |
 |---|---|---|---|
+| V3-C009 | 2026-12-29 | [Linux 三卡启动](linux_launch_v3.md) | 本机 V2 输入转为 V3 Bass42，固定首卡生成父项。验证与恢复见[记录](#v3-c009)。 |
 | V3-D001 | 2026-12-28 | 新建本目录 [实验总览](overview_v3.md)、[研究计划](plan_v3.md)、[方法说明](method_v3.md)、[实验方案](experiments_v3.md)、本文及 [priority_v3.csv](priority_v3.csv) / [matrix_v3.csv](matrix_v3.csv)；同步更新 [研究总纲](../../plan.md) | 仅文档立项与工程契约定义。未修改任何训练或评测源码、配置、损失、梯度及 checkpoint；保留 V1 与 V2（截至 `V2-C014` / `V2-D011`）全部历史归档只读不动。源码参照当前分支 `HEAD`，回退只需移除 `experiments_v3/` 并还原 `plan.md` 导航段。 |
 
 > **给后续编码代理（Coding Agent）的执行说明**：在开始编写 `V3-C001` 代码前，请完整阅读根目录 [AGENTS.md](../../../../AGENTS.md)、[DualRep_Dual/AGENTS.md](../../../../DualRep_Dual/AGENTS.md) 及本文第 1–4 节契约。原版 DuoGS 根目录源码保持只读，所有新增逻辑与调度脚本均放入 `DualRep_Dual/` 与 `plans/DualRep_Dual/experiments_v3/scripts/`；每完成一批代码验收，在本表顶部追加 `V3-Cxxx` 记录。
@@ -335,3 +336,13 @@ $gpu = (nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader).Trim()
 首次准备时需要 uv、Git、FFmpeg、FFprobe 和网络。roma_setup.py 将固定的 RoMa 推理依赖装到权重目录的独立子目录，不替换训练环境中的包。权重目录默认在 DuoGS 同级 checkpoints。缺失的 roma_indoor.pth 和 dinov2_vitl14_pretrain.pth 从模型发布地址下载，按本机已核验权重 SHA256 检查，拒绝覆盖不匹配文件。匹配进程仍离线执行。已有训练封印走原校验。准备失败查对应 prepare/logs，提取和初始化日志按模块分名。
 
 本机 5080 使用真实四训练机图像、已有权重和临时目录完成两场初始化，未运行长训练。Windows 沿用 RoMa 的非 Linux 相关性计算路径。首次试验遇到 uv 默认缓存锁权限问题，改为临时缓存。合成测试发现同名日志冲突，已修复。权重下载校验使用模拟数据测试，未实测 5090D 的外网。回退到 C007 需要恢复外部环境。
+
+<a id="v3-c009"></a>
+
+### V3-C009 · Linux 复用本机 V2 数据（2026-12-29）
+
+[独立入口及恢复命令](linux_launch_v3.md)使用 run_linux.py 和 DualRep_Dual/v3/linux.py。主仓库有 .venv 时直接使用，缺失时将它链接到当前 Conda 环境。run_v3.py 提供共用的固定提交工作区，operations.fixed 支持 Git 返回相对路径。queue.execute 在 Linux 直接启动模式下先在第一张卡完成 Joints 与 warmup，再调度三个 Skins 队列。此模式接受全部八项，不执行硬件准入与时间预算裁剪。保留原有按准入清单执行的入口。未调整训练配方、损失、梯度或 checkpoint 格式。已有批次沿用原始提交和 GPU 顺序。
+
+此前直接调用 dataset.actor 会访问生成端 Windows 的原始 init.ply。新增 V2 导入路径按本机 init_evidence.json 和 v2_inputs.json 复核生成与消费记录、训练分区、标定和首帧点云，同时核对仓库冻结的 168 张原图、相机参数和 points3d.ply。原始 init.ply 的路径只保留作历史信息。标定输出采用与 5080 参考相同的换行，确保跨机评分的输入指纹一致。原生 V1 准备路径仍检查原始 init.ply。两端 train_seal 的来源记录不同，不能互换作同一断点的训练输入。
+
+本机 CPU 验证使用 output/DualRep_Dual/v2/actor4_bass_074_115/incoming/Linux3090/shared，在临时目录生成并再次读取训练输入。与 run_queues/dualrep_v3_c001_accept_20261228_150414/r3_bass_prepare 对照，171 个文件哈希及 placement_fingerprint 全部一致。首次在 Windows 预览 Linux 命令因解释器目录差异失败，修复后 Linux 八项和 5090D 六项预览均通过。V3 CPU 测试通过 74 项，包括 test_v3_linux.py 模拟调度、恢复和校验失败。尚未实测 Linux GPU 训练、吞吐和跨机评分。

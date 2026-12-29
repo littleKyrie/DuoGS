@@ -42,7 +42,7 @@ def git(*args):
 
 def fixed(revision):
     from DualRep_Dual.utils.io import PROJECT_ROOT
-    common=Path(git("rev-parse","--path-format=absolute","--git-common-dir")).resolve().parent
+    common=(PROJECT_ROOT / git("rev-parse", "--git-common-dir")).resolve().parent
     if (not revision or len(revision)!=40 or git("rev-parse","HEAD")!=revision or git("rev-parse","--abbrev-ref","HEAD")!="HEAD"
             or git("status","--porcelain","--untracked-files=all") or common==PROJECT_ROOT):
         raise ValueError("Formal run requires a clean detached worktree at the specified full commit")

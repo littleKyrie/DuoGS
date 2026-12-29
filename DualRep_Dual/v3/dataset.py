@@ -171,11 +171,45 @@ def verify_train(root):
     return data
 
 
-def actor(source,root,kind):
+def verify_v2_actor(shared, source, point):
+    """Bind a transported V2 ring4 export to its local evidence and frozen V3 PLY."""
+    from DualRep_Dual.v2.actor4_contract import partition, RING
+    from DualRep_Dual.v2.inputs import digest, load
+    from DualRep_Dual.v3.frozen_actor import SOURCE, read
+
+    manifest = shared / "prepare/train/v2_inputs.json"
+    evidence = shared / "prepare/init_evidence.json"
+    inputs = load(manifest)
+    partition(inputs)
+    spec = inputs["spec"]
+    init = spec["initialization"]
+    point_sha = file_hash(point)
+    expected = dict(sha256=point_sha, cameras=RING, source_frame=74,
+                    source_generator_manifest=file_hash(source / "roma_init_manifest.json"),
+                    consumer_manifest=file_hash(source.parent / "run/stage1/manifest.json"))
+    calibration = {name: file_hash(point.parent / name) for name in ("images.txt", "cameras.txt")}
+    if (spec["frames"] != list(frames("Bass42")) or
+            digest(calibration) != spec["calibration"]["sha256"] or
+            point_sha != read(SOURCE)["point_sha"] or point_sha != init["sha256"] or
+            point_sha != inputs["files"]["points3d.ply"] or
+            file_hash(evidence) != init["evidence_sha256"] or load(evidence) != expected):
+        raise ValueError("V2 ring4 initialization, calibration or provenance mismatch")
+    return dict(inputs_sha256=file_hash(manifest), evidence_sha256=init["evidence_sha256"])
+
+
+def actor(source,root,kind,*,v2_shared=None):
     names=ACTOR_TRAIN if kind=="train" else ACTOR_DEV
     source=source.resolve()
     from DualRep_Dual.v3.frozen_actor import verify_actor_candidate
-    canonical=verify_actor_candidate(source,kind)
+    locations = None
+    if v2_shared is not None:
+        if kind != "train":
+            raise ValueError("Only the V2 training export can be imported")
+        package = Path(json.loads((source / "roma_init_manifest.json").read_text("utf8"))["source_dataset"])
+        if (package / "manifest.json").is_file():
+            locations = dict(package=package, authoritative=json.loads(
+                (package / "manifest.json").read_text("utf8"))["source"])
+    canonical=verify_actor_candidate(source,kind,raw_locations=locations)
     out=root/kind
     out.mkdir(parents=True,exist_ok=False)
     from DualRep_Dual.utils.io import load_colmap_parser
@@ -194,15 +228,20 @@ def actor(source,root,kind):
         camlines.append(" ".join(map(str,[i,intr.model,intr.width,intr.height,*intr.params])))
         imglines.extend([" ".join(map(str,[i,*e.qvec,*e.tvec,i,n+".png"])),""])
         for f in frames("Bass42"): link(source/str(f)/(n+".png"),out/str(f)/(n+".png"))
-    (sparse/"cameras.txt").write_text("\n".join(camlines)+"\n")
-    (sparse/"images.txt").write_text("\n".join(imglines)+"\n")
+    # Match the original 5080 calibration bytes for cross-host placement fingerprints.
+    newline = "\r\n" if v2_shared is not None else os.linesep
+    for name, lines in (("cameras.txt", camlines), ("images.txt", imglines)):
+        (sparse / name).write_bytes((newline.join(lines) + newline).encode("utf8"))
     extra=dict(cameras=list(names),source=str(source),resolution=2,actor_canonical_sha256=canonical)
     if kind=='train':
         origin=json.loads((source/"roma_init_manifest.json").read_text("utf8"))
         consumer=json.loads((source.parent/"run/stage1/manifest.json").read_text("utf8"))
         if (origin["source_split"]!="ring4" or origin["camera_list"]!=[0,24,30,60] or origin["source_frame"]!=74 or
-                not origin["heldout_isolated"] or file_hash(col/"points3d.ply")!=consumer["initialization"]["sha256"] or
-                file_hash(origin["source_init_path"])!=origin["source_init_sha256"]):
+                not origin["heldout_isolated"] or file_hash(col/"points3d.ply")!=consumer["initialization"]["sha256"]):
+            raise ValueError("Actor first-frame RoMa provenance mismatch")
+        if v2_shared is not None:
+            extra["v2_export"] = verify_v2_actor(v2_shared, source, col / "points3d.ply")
+        elif file_hash(origin["source_init_path"]) != origin["source_init_sha256"]:
             raise ValueError("Actor first-frame RoMa provenance mismatch")
         link(col/"points3d.ply",out/"points3d.ply");extra["initialization"]=origin
     write_seal(root,"Bass42",kind,extra)

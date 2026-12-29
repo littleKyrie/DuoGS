@@ -45,21 +45,30 @@ def main():
             else:
                 if default is not None:
                     args.extend([flag, str(default)])
-    target=ROOT
-    if a.execute:
-        if not a.revision or not re.fullmatch("[0-9a-f]{40}",a.revision):raise ValueError("Specify the complete reviewed V3 implementation commit, not its planning base")
-        if git(common,"rev-parse",a.revision+"^{commit}")!=a.revision:raise ValueError("Commit unavailable")
-        try:git(common,"cat-file","-e",a.revision+":DualRep_Dual/v3/queue.py")
-        except subprocess.CalledProcessError:raise ValueError("Revision contains plans only; commit/review the implementation first") from None
-        target=common.parent/("DuoGS-v3-run-"+a.revision[:12])
-        if ROOT!=common and git(ROOT,"rev-parse","HEAD")==a.revision and git(ROOT,"rev-parse","--abbrev-ref","HEAD")=="HEAD":
-            target=ROOT
-        if not target.exists():git(common,"worktree","add","--detach",str(target),a.revision)
-        if (git(target,"rev-parse","--abbrev-ref","HEAD")!="HEAD" or git(target,"rev-parse","HEAD")!=a.revision or git(target,"status","--porcelain","--untracked-files=all")):
-            raise ValueError("Fixed worktree is not clean and detached; will not overwrite it")
+    target=fixed_checkout(common, a.revision) if a.execute else ROOT
     python=common/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
     env=dict(os.environ,OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="2",PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run([str(python),"-B","-m","DualRep_Dual.v3.queue",*args],cwd=target,env=env).returncode
+
+
+def fixed_checkout(common, revision):
+    if not revision or not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Specify the complete reviewed V3 implementation commit, not its planning base")
+    if git(common, "rev-parse", revision+"^{commit}") != revision:
+        raise ValueError("Commit unavailable")
+    try:
+        git(common, "cat-file", "-e", revision+":DualRep_Dual/v3/queue.py")
+    except subprocess.CalledProcessError:
+        raise ValueError("Revision contains plans only; commit/review the implementation first") from None
+    target = common.parent / ("DuoGS-v3-run-" + revision[:12])
+    if ROOT != common and git(ROOT, "rev-parse", "HEAD") == revision and git(ROOT, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD":
+        target = ROOT
+    if not target.exists():
+        git(common, "worktree", "add", "--detach", str(target), revision)
+    if (git(target, "rev-parse", "--abbrev-ref", "HEAD") != "HEAD" or
+            git(target, "rev-parse", "HEAD") != revision or git(target, "status", "--porcelain", "--untracked-files=all")):
+        raise ValueError("Fixed worktree is not clean and detached; will not overwrite it")
+    return target
 
 
 if __name__=="__main__":sys.exit(main())
