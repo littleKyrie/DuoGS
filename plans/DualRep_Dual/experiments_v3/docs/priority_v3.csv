@@ -7,9 +7,7 @@ L,1,2,L_Bass42_17_G,priority,L_G,Bass42,17,S2,G,L_Bass42_17_joints,L_Bass42_17_w
 L,2,2,L_Bass42_17_T2,priority,L_T2,Bass42,17,S2,T2,L_Bass42_17_joints,L_Bass42_17_warm,L_Bass42_17_H,sh1_and_ortho_quad_time,15000|30000
 L,0,3,L_Bass42_17_HST2,priority_plus,L_HST2,Bass42,17,S2,HST2,L_Bass42_17_joints,L_Bass42_17_warm,L_Bass42_17_HS|L_Bass42_17_T2|L_Bass42_17_H,sh1_scale4x_quad_time,15000|30000
 L,1,3,L_Bass42_17_Tpsd,priority_plus,L_Tpsd,Bass42,17,S2,T_psd,L_Bass42_17_joints,L_Bass42_17_warm,L_Bass42_17_T2|L_Bass42_17_H,sh1_and_pose_strain,15000|30000
-W,0,1,W_Cook50_17_A,core,W_CAH,Cook50,17,S2,A,W_Cook50_17_joints,W_Cook50_17_warm,,public_cook_base,15000|30000
-W,0,2,W_Cook50_17_H,core,W_CAH,Cook50,17,S2,H,W_Cook50_17_joints,W_Cook50_17_warm,W_Cook50_17_A,public_cook_sh1,15000|30000
-W,0,3,W_Flame50_17_A,priority,W_FAH,Flame50,17,S2,A,W_Flame50_17_joints,W_Flame50_17_warm,,public_flame_base,15000|30000
-W,0,4,W_Flame50_17_H,priority,W_FAH,Flame50,17,S2,H,W_Flame50_17_joints,W_Flame50_17_warm,W_Flame50_17_A,public_flame_sh1,15000|30000
+W,0,1,W_Cook50_17_C,priority,W_CC,Cook50,17,S2,C,W_Cook50_17_joints_C,,,independent_foreground,15000|30000
+W,0,2,W_Flame50_17_C,priority,W_FC,Flame50,17,S2,C,W_Flame50_17_joints_C,,,independent_foreground,15000|30000
 B,0,1,B_Flame50_17_FTGS,conditional_priority,B_FTGS_F,Flame50,17,external,FTGS,independent,independent,,ftgs_export_verified,fixed_final
 B,0,2,B_Cook50_17_FTGS,conditional_priority,B_FTGS_C,Cook50,17,external,FTGS,independent,independent,,ftgs_export_verified,fixed_final

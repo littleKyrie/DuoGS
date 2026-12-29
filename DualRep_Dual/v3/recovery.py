@@ -162,11 +162,14 @@ def fork_warmup(source, destination, config, sequence, expected_hash):
     if info.stage != "stage2" or p["step"] != parent.train.warmup_steps or p["step"] != 500:
         raise ValueError("Fork requires genuine completed common step 500")
     if (not parent.train.v3_protocol or parent.skins.active_sh_cap != 3 or parent.train.losses["gate"] != .001
+            or parent.skins.position.get("background_slots")
             or parent.skins.position.get("temporal_offset_mode", "none") != "none"
             or any(parent.skins.position.get(k,1.) != 1. for k in ("position_bound_scale","scale_upper_bound_scale"))):
         raise ValueError("Source must be shared A warmup")
     allowed = parent.state()
     new = config.state()
+    if config.skins.position.get("background_slots"):
+        raise ValueError("C cannot fork a common warmup")
     allowed["skins"]["active_sh_cap"] = new["skins"]["active_sh_cap"]
     for k in ("temporal_offset_mode", "position_bound_scale", "scale_upper_bound_scale"):
         if k in new["skins"]["position"]:

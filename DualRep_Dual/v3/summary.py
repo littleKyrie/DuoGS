@@ -26,7 +26,7 @@ def required_readouts(row,status):
     if status not in ("completed","stopped_15k"):return set()
     if row["kind"]=="external" and status!="completed":raise ValueError("External has no 15k endpoint")
     step=30000 if status=="completed" else 15000
-    deg=[3,1,0] if row["arm"] in ("A","S","PS","P") else [0] if row["arm"]=="H0" else [3] if row["kind"]=="external" else [1]
+    deg=[3,1,0] if row["arm"] in ("A","S","PS","P") else [0] if row["arm"]=="H0" else [3] if row["kind"]=="external" or row["arm"]=="C" else [1]
     return {(step,d) for d in deg}
 
 
@@ -35,7 +35,7 @@ def main():
     p.add_argument("output",type=Path);a=p.parse_args()
     tasks=[r for host in "LWB" for r in matrix(host)]
     inventory=json.loads(a.inventory.read_text("utf8"));known={r["task_id"] for r in tasks}
-    if set(inventory)!=known:raise ValueError("Explicit status required for all 42 matrix rows")
+    if set(inventory)!=known:raise ValueError(f"Explicit status required for all {len(tasks)} matrix rows")
     if a.output.exists():raise FileExistsError(a.output)
     states=[];strata=[]
     for row in tasks:

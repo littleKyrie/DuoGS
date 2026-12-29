@@ -48,7 +48,7 @@ def lock(path,blocking):
 def matrix(host):
     with (DOC/"matrix_v3.csv").open(encoding="utf-8-sig",newline="") as f:
         rows=list(csv.DictReader(f))
-    if len(rows)!=42 or len({r["task_id"] for r in rows})!=42:raise ValueError("Matrix identity drift")
+    if len(rows)!=44 or len({r["task_id"] for r in rows})!=44:raise ValueError("Matrix identity drift")
     return [r for r in rows if r["host"]==host]
 
 
@@ -245,6 +245,9 @@ def execute(queues,host,revision,external_repo=None,admission=None):
                 if not start_unit:
                     status(row,'not_admitted','Optional unit missed the 96h start window');continue
                 scene=row["scene"];seed=int(row["seed"]);base=root/SCENES[scene]/f"seed_{seed}"
+                independent = row["arm"] == "C"
+                if independent:
+                    base = base.with_name(base.name + "_C")
                 try:
                     if row["kind"]=="external":
                         run=root/'external'/SCENES[scene]/'FTGS'
@@ -261,8 +264,8 @@ def execute(queues,host,revision,external_repo=None,admission=None):
                         cmd=[sys.executable,"-m","DualRep_Dual.v3.external",scene,str(external_repo),str(root/SCENES[scene]/"prepare"),str(run),"--execute"]
                         run_one(cmd,run,'external',env);reusable_external(run,row,revision)
                         done.append(id_);status(row,'completed','External worker completed and endpoint verified');continue
-                    for stage in ("joints","warmup","skins"):
-                        arm=row["arm"] if stage=="skins" else "A"
+                    for stage in (("joints", "skins") if independent else ("joints","warmup","skins")):
+                        arm=row["arm"] if independent or stage=="skins" else "A"
                         run=base/(stage if stage!="skins" else "skins/"+arm)
                         with lock(base/".locks"/(stage+"_"+arm+".lock"),True):
                             if (run/'failure.json').exists(): raise RuntimeError('Previously stopped task/parent; explicit owner repair required: '+str(run))
@@ -290,16 +293,30 @@ def execute(queues,host,revision,external_repo=None,admission=None):
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--host",required=True,choices="LWB")
-    p.add_argument("--units",nargs="+");p.add_argument("--gpus",nargs="+")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--units", nargs="+")
+    group.add_argument("--standalone-c", action="store_true", help="W only: foreground-only Joints and free background Gaussians")
+    p.add_argument("--gpus",nargs="+")
     p.add_argument("--revision");p.add_argument("--admission",type=Path);p.add_argument("--external-repo",type=Path)
     p.add_argument('--fallback-units',nargs='+',help='Explicit pre-authorized alternate units; still need independent measured receipts')
     p.add_argument('--execute',action='store_true');a=p.parse_args()
+    if a.standalone_c:
+        if a.host != "W":
+            p.error("--standalone-c requires --host W")
+        a.units = ["W_CC", "W_FC"]
     rows=matrix(a.host)
     units=a.units or list(dict.fromkeys(r["admit_unit"] for r in rows if r["tier"] in ("core","priority","priority_plus","conditional_priority")))
     devices=a.gpus or [str(i) for i in range(3 if a.host=="L" else 1)]
     queues=select(rows,units,devices)
     print(json.dumps({k:[r["task_id"] for r in v] for k,v in queues.items()},indent=2))
     if not a.execute:return
+    if a.host == "W" and set(units) <= {"W_CC", "W_FC"}:
+        if not a.gpus or len(a.gpus) != 1 or not a.revision:
+            p.error("Standalone C requires one physical GPU UUID and revision")
+        # No common fork exists for C. Keep the worktree, locks and recovery runner.
+        if not execute(queues, a.host, a.revision):
+            sys.exit(1)
+        return
     if not a.gpus or not a.admission or not a.revision or not a.units:p.error("Explicit GPU UUIDs, revision, admission and units required")
     manifest=json.loads(a.admission.read_text('utf8'));root=fixed(a.revision)
     try:budgets=admit(queues,manifest,a.revision,a.host,root,a.external_repo)

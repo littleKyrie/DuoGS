@@ -82,17 +82,21 @@
 
 ## 4. 三机五卡队列编排与降级裁剪顺序
 
-机器任务队列详见 [priority_v3.csv](priority_v3.csv)（14 项核心/优先任务）与 [matrix_v3.csv](matrix_v3.csv)（42 行完整记录，含 8 行互斥替补与 3 行默认关闭）。各主机独立按列从上往下顺序执行，无跨机运行期同步依赖：
+机器任务队列详见 [priority_v3.csv](priority_v3.csv)（12 项核心/优先任务）与 [matrix_v3.csv](matrix_v3.csv)（44 行完整记录，含 8 行互斥替补与 3 行默认关闭）。各主机独立按列从上往下顺序执行，无跨机运行期同步依赖。
 
 | 顺位 | Linux `L0` (3090) | Linux `L1` (3090) | Linux `L2` (3090) | Windows `W` (5090D) | 本地 Windows `B` (5080) |
 |---:|---|---|---|---|---|
-| **1** | `Bass42 A` (17) | `Bass42 H` (17) | `Bass42 S` (17) | `Cook50 A` (17) | `Flame50 FTGS++`（有条件） |
-| **2** | `Bass42 HS` (17) | `Bass42 G` (17) | `Bass42 T2` (17) | `Cook50 H` (17) | `Cook50 FTGS++`（有条件） |
-| **3** | `Bass42 HST2` (17) | `Bass42 T_psd` (17) | `Bass42 PS` (17) | `Flame50 A` (17) | `Flame50 A` (17，独立保底) |
-| **4** | `Bass42 P` (17) | `Bass42 Tstat` (17) | `Bass42 Tperm` (17) | `Flame50 H` (17) | `Flame50 H` (17，独立保底) |
-| **5** | `Bass42 A` (41) | `Bass42 H` (41) | `Bass42 T2` (41) | `Cook50 HS` (17) | —（留空作回传评测准备） |
-| **6** | `Bass42 T_psd` (41) | `Bass42 Tlin` (17) | `Bass42 H0` (17) | `Cook50 T2` (17) | — |
-| **7–9** | `Jq`（默认关） | `Ju`（默认关） | `Cook 4C4D`（默认关） | `Flame HS → Flame T2 → Cook T_psd` | — |
+| **1** | `Bass42 A` (17) | `Bass42 H` (17) | `Bass42 S` (17) | Cook50 C | `Flame50 FTGS++`（有条件） |
+| **2** | `Bass42 HS` (17) | `Bass42 G` (17) | `Bass42 T2` (17) | Flame50 C | `Cook50 FTGS++`（有条件） |
+| **3** | `Bass42 HST2` (17) | `Bass42 T_psd` (17) | `Bass42 PS` (17) | — | `Flame50 A` (17，独立保底) |
+| **4** | `Bass42 P` (17) | `Bass42 Tstat` (17) | `Bass42 Tperm` (17) | — | `Flame50 H` (17，独立保底) |
+| **5** | `Bass42 A` (41) | `Bass42 H` (41) | `Bass42 T2` (41) | — | —（留空作回传评测准备） |
+| **6** | `Bass42 T_psd` (41) | `Bass42 Tlin` (17) | `Bass42 H0` (17) | — | — |
+| **7–11** | `Jq`（默认关） | `Ju`（默认关） | `Cook 4C4D`（默认关） | — | — |
+
+### 5090D 独立 C（V3-C006，2026-12-29）
+
+W 默认只运行两个独立场景，前景骨架单独初始化，背景采用无绑定显式速度高斯，直接联合训练 30k。每场独立报告全图、运动区域、静态区域和帧间指标。下文原有共同预热、配对、吞吐预算和晋级规则仅适用于原对照队列。见 [实现说明](implementation_v3.md#v3-c006)。
 
 ### 刚性预算与裁剪规则
 

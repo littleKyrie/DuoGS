@@ -15,6 +15,7 @@ class LocalAnchorConfig:
     scale_upper_bound_scale: float = 1.0
     temporal_offset_mode: str = 'none'
     temporal_basis_seed: int = 17
+    background_slots: int = 0
     k: int = 8
     candidate_hops: int = 2
     candidate_limit: int = 64
@@ -37,6 +38,9 @@ class LocalAnchorConfig:
     def from_options(cls, options):
         from dataclasses import asdict
         value = cls(**merge(asdict(cls()), options))
+        if type(value.background_slots) is not int or value.background_slots < 0 or (
+                value.background_slots and value.temporal_offset_mode != "none"):
+            raise ValueError("Invalid static budget or incompatible temporal offsets")
         if any(type(getattr(value, key)) is not int for key in ("k", "candidate_hops", "candidate_limit")):
             raise ValueError("Local graph counts must be integers")
         if value.k < 1 or value.candidate_hops < 1 or value.candidate_limit < value.k:

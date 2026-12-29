@@ -41,12 +41,15 @@ def main():
     if not a.host:raise ValueError('Give explicit L/W/B producer host for formal checkpoint receipts')
     gpu=os.environ.get('CUDA_VISIBLE_DEVICES','')
     if not gpu.startswith('GPU-') or ',' in gpu:raise ValueError('Bind a single GPU UUID')
-    if cfg.train.iterations!=30000 or cfg.train.warmup_steps!=500 or cfg.skins.budget!=120000 or cfg.train.losses["perceptual"]!=0:
+    if cfg.train.iterations!=30000 or cfg.train.warmup_steps!=(0 if cfg.skins.position.get("background_slots") else 500) or cfg.skins.budget!=120000 or cfg.train.losses["perceptual"]!=0:
         raise ValueError("Wrong formal V3 budget/recipe")
     from DualRep_Dual.v3.operations import seal_config,recipe,ARMS
-    allowed=[arm for arm in ARMS if procedure_identity(recipe(seal['scene'],cfg.train.seed,Path(cfg.data.source_path).parent,arm))==procedure_identity(cfg)]
-    if len(allowed)!=1 or (a.stage in ('joints','warmup') and allowed[0]!='A'):raise ValueError('Config differs from frozen arm')
+    allowed=[arm for arm in ARMS if (arm != "C" or (seal["scene"] != "Bass42" and cfg.train.seed == 17))
+             and procedure_identity(recipe(seal['scene'],cfg.train.seed,Path(cfg.data.source_path).parent,arm))==procedure_identity(cfg)]
+    if len(allowed)!=1 or (a.stage=='warmup' and allowed[0]!='A') or (a.stage=='joints' and allowed[0] not in ('A','C')):raise ValueError('Config differs from frozen arm')
     arm=allowed[0]
+    if arm == "C" and (a.host != "W" or a.warmup or a.warm_sha256):
+        raise ValueError("C requires W without warmup")
     out=a.output.resolve();seal_config(out/'config_resolved.yaml',cfg)
     meta=dict(scene=seal['scene'],seed=cfg.train.seed,arm=arm if a.stage=='skins' else a.stage,host=a.host,gpu=gpu,revision=a.revision,
               train_seal=seal['sha256'],placement_fingerprint=seal['placement_fingerprint'],code_sha=code_identity(),recipe_sha=procedure_identity(cfg),config_sha256=file_hash(out/'config_resolved.yaml'))
@@ -65,8 +68,13 @@ def main():
     seq=load_joint_trajectory(a.joints,cfg.memory.joint_cache_frames);seq.verify_integrity()
     manifest=seq.index["metadata"]["joint_training"]
     if (manifest["joint_rng_seed"]!=cfg.train.seed or manifest['training_seal']!=seal['sha256'] or manifest['placement_fingerprint']!=seal['placement_fingerprint']):raise ValueError("Parent training source/seed mismatch")
+    if arm == "C":
+        from DualRep_Dual.v3.static_split import background_file
+        background_file(seq)
+    if ("split" in manifest) != (arm == "C"):
+        raise ValueError("Wrong joint parent type")
     meta['parent_joints']=seq.index_hash
-    if a.stage=='skins':
+    if a.stage=='skins' and arm != "C":
         if not a.warmup or not a.warm_sha256 or file_hash(a.warmup)!=a.warm_sha256:raise ValueError('Missing or changed common warmup')
         from DualRep_Dual.v3.identity import read_receipt
         warm=read_receipt(a.warmup)
@@ -76,7 +84,7 @@ def main():
     from DualRep_Dual.v3.operations import mark_run,finish_run
     mark_run(manifest_path,meta,a.resume)
     start=None
-    if a.stage=="skins":
+    if a.stage=="skins" and arm != "C":
         if not a.warmup or not a.warm_sha256 or file_hash(a.warmup)!=a.warm_sha256:raise ValueError("Provide immutable common warmup and SHA")
         if not a.resume:
             start=out/"fork_000500.pt";fork_warmup(a.warmup,start,cfg,seq,a.warm_sha256)
@@ -85,7 +93,7 @@ def main():
         cp=out/'stage2/checkpoints'
         if any((cp/n).is_file() for n in ('latest_resume.pt','prev_resume.pt')):start=resume_point(cp)
         else:
-            start=out/'fork_000500.pt' if a.stage=='skins' else out/'stage2/init_skins.pt'
+            start=out/'fork_000500.pt' if a.stage=='skins' and arm != "C" else out/'stage2/init_skins.pt'
             if not start.is_file():raise ValueError('Missing initial recovery boundary')
     train_skins(cfg,seq,out,resume_checkpoint=start,stop_at=500 if a.stage=='warmup' else None,record_vram=True)
     artifact=out/'stage2/checkpoints'/('step_000500.pt' if a.stage=='warmup' else 'step_030000.pt')

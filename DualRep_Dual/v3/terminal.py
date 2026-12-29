@@ -72,7 +72,10 @@ def main():
                 loss=sum(cfg.train.losses[name]*value for name,value in terms.items())
                 world_grad=torch.autograd.grad(loss,state.xyz)[0].detach()
                 rotations=model.position.mapping.get(f).owner_rotations.to(world_grad.device)
-                grad[phase,v]+=torch.einsum('nji,nj->ni',rotations,world_grad)
+                local_grad = torch.einsum('nji,nj->ni',rotations,world_grad)
+                if hasattr(model.position, "background_mask"):
+                    local_grad = torch.where(model.position.background_mask, world_grad, local_grad)
+                grad[phase,v] += local_grad
         blend+=frame_total
         active_count[phase]+=(frame_total>0).int()
         win=torch.where(frame_total==0,win+1,0);longest=torch.maximum(longest,win)
@@ -84,15 +87,24 @@ def main():
     long=(active_count[0]>=math.ceil(len(fs)//2*.5))&(active_count[1]>=math.ceil((len(fs)-len(fs)//2)*.5))
     # Exploratory thresholds only; preserve per-slot evidence and do not infer a V4 gate.
     gate=model.appearance.gate().detach().flatten()
+    split = {}
+    if hasattr(model.position, "background_mask"):
+        static = model.position.background_mask.flatten()
+        split = dict(background_slots=int(static.sum()), background_ids=static.nonzero().flatten().cpu().tolist(),
+                     split_sha256=model.position.basis_digest, gate_population="all", scale_population="foreground only",
+                     background_gradient_frame="world")
     bound=model.position.config.scale_upper_bound_scale
     scale=upper_bounded(model.position.scale.detach(),bound)/bound
     live=blend>0
+    scale_live = live
+    if split:
+        scale, scale_live = scale[~static], live[~static]
     def quant(v):
         return torch.quantile(v.flatten().double(),torch.tensor([0.,.1,.5,.9,1.],device="cuda",dtype=torch.float64)).cpu().tolist()
     atomic_json(a.output,dict(step=step,arm=meta["arm"],parent=sequence.index_hash,train_views=len(fs)*4,
            zero_all=int((~live).sum()),live_fraction=float(live.double().mean()),max_zero_run_quantiles=quant(longest),
            sum_t_alpha_quantiles=quant(blend),gates=quant(gate),gate_over_half=float((gate>.5).double().mean()),
-           **saturation(scale,live),
+           **saturation(scale,scale_live), **split,
            positive_saturation=float((scale>.99).double().mean()),saturation_threshold=.99,
            projected_radius_disk_fraction_quantiles=quant(area/(len(fs)*4)),cross_camera_opposed_slots=int(conflicts.sum()),
            both_half_live_slots=int(both.sum()),conflict_ids=conflicts.nonzero().flatten().cpu().tolist(),

@@ -12,6 +12,8 @@ from DualRep_Dual.v3.identity import read_receipt
 
 
 def package(root,scene,seed,arms,target,host):
+    if "C" in arms:
+        raise ValueError("Use pack-host W for the independent foreground archive")
     base=root/SCENES[scene]/f"seed_{seed}"
     members=set()
     def add(p):
@@ -109,6 +111,10 @@ def host_package(root,target,host):
     for row in matrix(host):
         state=actual_status(root,row);include(root/"status"/(row["task_id"]+".json"),True)
         base=root/SCENES[row["scene"]]/f"seed_{row['seed']}"
+        if row["arm"] == "C":
+            base = base.with_name(base.name + "_C")
+            include(base/"joints/split/split.json")
+            include(base/"joints/split/background.npz")
         if state["status"]=="not_admitted":continue
         branch=root/"external"/SCENES[row["scene"]]/"FTGS" if row["kind"]=="external" else base/"skins"/row["arm"]
         evidence(branch)
@@ -121,8 +127,9 @@ def host_package(root,target,host):
         if state["endpoints"]:
             joints=base/"joints/stage1/joints";include(joints/"index.json",True)
             for record in json.loads((joints/"index.json").read_text())["frames"]:include(joints/record["file"],True)
-            include(base/"warmup/stage2/checkpoints/step_000500.pt",True)
-            include(base/"warmup/stage2/checkpoints/step_000500.json",True)
+            if row["arm"] != "C":
+                include(base/"warmup/stage2/checkpoints/step_000500.pt",True)
+                include(base/"warmup/stage2/checkpoints/step_000500.json",True)
             for step in state["endpoints"]:
                 path=branch/"stage2/checkpoints"/f"step_{int(step):06d}.pt"
                 include(path,True);include(path.with_suffix(".json"),True)

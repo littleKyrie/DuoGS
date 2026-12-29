@@ -109,6 +109,12 @@ def main(argv=None):
     dataset.validate_images()
     manifest = dict(seed=c.train.seed,joint_rng_seed=c.train.seed,white_background=c.data.white_background,
                     training_seal=seal["sha256"],placement_fingerprint=seal['placement_fingerprint'],initialization=dict(sha256=file_hash(c.data.ply_path)),data=c.state()["data"])
+    source, ply = c.data.source_path, c.data.ply_path
+    if c.skins.position.get("background_slots"):
+        from DualRep_Dual.v3.static_split import prepare_split
+        split, report = prepare_split(c, out, seal)
+        source, ply = str(split), str(split / "points3d.ply")
+        manifest.update(split=report, initialization=dict(sha256=file_hash(ply)))
     index = out/"stage1/manifest.json"
     if index.exists():
         if json.loads(index.read_text()) != manifest:
@@ -118,11 +124,11 @@ def main(argv=None):
     loop.safe_state,loop.ModelParams=seed_all,make_model_params
     loop._joint_checkpoint_factory=recovery
     try:
-        with safe_reader():loop.main(["--source_path",c.data.source_path,"--model_path",str(out/"stage1"),"--motion_folder",str(track),
+        with safe_reader():loop.main(["--source_path",source,"--model_path",str(out/"stage1"),"--motion_folder",str(track),
                    "--frame_st",str(c.data.frame_st),"--frame_ed",str(c.data.frame_ed),"--frame_step","1",
                    "--resolution",str(c.data.resolution),"--data_device","cpu","--sh_degree","3",
                    "--iterations",str(c.joints.iterations),"--subseq_iters",str(c.joints.subseq_iters),
-                   "--joint_gs_num",str(c.joints.joint_gs_num),"--ply_path",c.data.ply_path,"--test_iterations","-1"])
+                   "--joint_gs_num",str(c.joints.joint_gs_num),"--ply_path",ply,"--test_iterations","-1"])
     except SmokeComplete:
         atomic_json(out/"smoke.json",dict(formal_parent=False,updates=smoke_updates,device=torch.cuda.get_device_name()))
         return

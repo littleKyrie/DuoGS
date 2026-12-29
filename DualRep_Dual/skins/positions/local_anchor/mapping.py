@@ -31,6 +31,8 @@ class LocalMapping:
 
         # Skins with the same owner share a fixed pool expanded on the reference graph.
         for owner in torch.unique(seeds.context["owners"]).tolist():
+            if owner == -1:
+                continue
             pool, frontier = {owner}, {owner}
             for _ in range(config.candidate_hops):
                 frontier = set(graph[list(frontier)].reshape(-1).tolist()) - pool if frontier else set()
@@ -62,6 +64,14 @@ class LocalMapping:
 
         # Group seeds by reference frame and process candidate queries in chunks.
         for reference in torch.unique(seeds.context["ref_frames"]).tolist():
+            if reference == -1:
+                # Static Skins have no owner, neighbors, or joint-relative motion.
+                rows = (seeds.context["ref_frames"] == -1).numpy()
+                ids_out[rows] = -1
+                base[rows] = seeds.xyz[rows].numpy()
+                offset[rows] = owner_rots[rows] = np.eye(3)
+                rots[rows] = seed_rotations[rows]
+                continue
             ref = self.sequence.frame(reference)
             pr, rr = ref.xyz.numpy(), quaternion_matrix(ref.rotations).numpy()
             members = (seeds.context["ref_frames"] == reference).nonzero().flatten().numpy()

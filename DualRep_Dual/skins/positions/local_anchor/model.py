@@ -33,9 +33,12 @@ class LocalAnchor(PositionStrategy):
         owners, refs = seeds.context.get("owners"), seeds.context.get("ref_frames")
         if owners is None or refs is None or owners.shape != (n,) or refs.shape != (n,):
             raise ValueError("local_anchor requires owners and ref_frames")
-        if owners.dtype != torch.long or refs.dtype != torch.long or (owners < 0).any() or (owners >= sequence.count).any():
+        if owners.dtype != torch.long or refs.dtype != torch.long or (owners < -1).any() or (owners >= sequence.count).any():
             raise ValueError("Invalid owner IDs")
-        if any(f not in sequence.frames for f in refs.tolist()) or (seeds.spacing <= 0).any():
+        static = owners == -1
+        if int(static.sum()) != config.background_slots or static.all() or not torch.equal(static, refs == -1):
+            raise ValueError("Invalid static seed ownership")
+        if any(f not in sequence.frames for f in refs[~static].tolist()) or (seeds.spacing <= 0).any():
             raise ValueError("Invalid reference frame or spacing")
 
         # Only these three spatial correction groups are trainable.
@@ -46,6 +49,18 @@ class LocalAnchor(PositionStrategy):
         self.register_buffer("base_log_scales", seeds.log_scales.clone())
         # Provider/mapping/seed data are plain CPU objects, not module buffers moved by .to().
         self.basis_digest = None
+        if config.background_slots:
+            import hashlib
+            b = config.background_slots
+            if not static[-b:].all():
+                raise ValueError("Free Gaussian block must follow foreground")
+            self.bg_means = nn.Parameter(seeds.xyz[-b:].clone())
+            self.bg_velocity = nn.Parameter(torch.zeros(b, 3))
+            self.bg_log_scales = nn.Parameter(seeds.log_scales[-b:].clone())
+            self.bg_quaternion = nn.Parameter(seeds.rotations[-b:].clone())
+            self.basis_digest = hashlib.sha256(static.numpy().tobytes()).hexdigest()
+            self.background_count = config.background_slots
+            self.register_buffer("background_mask", static[:, None], persistent=False)
         if config.temporal_offset_mode != "none":
             basis, self.basis_digest = make_basis(config.temporal_offset_mode, sequence, n, config.temporal_basis_seed)
             self.register_buffer("temporal_basis", basis, persistent=False)
@@ -64,22 +79,31 @@ class LocalAnchor(PositionStrategy):
         baseline = mapping.baseline.to(device)
         residual = torch.einsum("nij,nj->ni", transform, delta)
         local = torch.einsum("nji,nj->ni", mapping.owner_rotations.to(device), residual)
+        rotation = mapping.rotations.to(device)
+
 
         # Apply rotation and scale corrections within their respective bounds.
         angle = self.rotation.tanh() * math.radians(self.config.max_rotation_degrees) / math.sqrt(3)
-        q = quaternion_product(mapping.rotations.to(device), rotation_vector_quaternion(angle))
+        q = quaternion_product(rotation, rotation_vector_quaternion(angle))
         scales = (self.base_log_scales + self.config.max_log_scale * upper_bounded(self.scale, self.config.scale_upper_bound_scale)).exp()
+        xyz = baseline + residual
+        b = self.config.background_slots
+        if b:
+            xyz = torch.cat((xyz[:-b], self.bg_means))
+            q = torch.cat((q[:-b], self.bg_quaternion))
+            scales = torch.cat((scales[:-b], self.bg_log_scales.exp()))
         return SpatialState(
-            baseline + residual,
+            xyz,
             torch.nn.functional.normalize(q, dim=-1),
             scales, baseline, local, frame
         )
 
     def regularizers(self, frame=None):
+        n = len(self.offset) - self.config.background_slots
         terms = local_regularizers(
-            bounded(local_code(self, frame), self.config.position_bound_scale) / math.sqrt(3),
-            upper_bounded(self.scale, self.config.scale_upper_bound_scale),
-            self.rotation.tanh() / math.sqrt(3)
+            bounded(local_code(self, frame), self.config.position_bound_scale)[:n] / math.sqrt(3),
+            upper_bounded(self.scale, self.config.scale_upper_bound_scale)[:n],
+            self.rotation[:n].tanh() / math.sqrt(3)
         )
         return {"position/" + name: self.config.loss_weights[name] * value for name, value in terms.items()}
 
@@ -92,12 +116,14 @@ class LocalAnchor(PositionStrategy):
             return {}
 
         # Compare corrections in owner-local coordinates rather than penalizing motion.
-        loss = (state.local_residual - neighbor.local_residual).square().mean()
+        n = len(self.offset) - self.config.background_slots
+        loss = (state.local_residual[:n] - neighbor.local_residual[:n]).square().mean()
         return {"position/temporal": self.config.loss_weights["temporal"] * loss}
 
     def optimizer_groups(self):
+        rates = dict(self.config.lrs, bg_means=.00016, bg_velocity=.0016, bg_log_scales=.005, bg_quaternion=.001)
         return [
-            dict(params=[parameter], lr=self.config.lrs['offset' if name == 'temporal_coeff' else name], name="position." + name)
+            dict(params=[parameter], lr=rates['offset' if name == 'temporal_coeff' else name], name="position." + name)
             for name, parameter in self.named_parameters() if parameter.requires_grad
         ]
 

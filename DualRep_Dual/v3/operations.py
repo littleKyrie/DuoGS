@@ -16,6 +16,7 @@ from DualRep_Dual.v3.identity import code_identity,procedure_identity
 from DualRep_Dual.v3.recovery import fork_warmup, resume_point
 
 ARMS={"A":(3,1,1,.001,"none"),"H":(1,1,1,.001,"none"),"H0":(0,1,1,.001,"none"),
+      "C":(3,1,1,.001,"none"),
       "S":(3,1,2,.001,"none"),"HS":(1,1,2,.001,"none"),"P":(3,4,1,.001,"none"),"PS":(3,4,2,.001,"none"),
       "G":(1,1,1,0.,"none"),"T2":(1,1,1,.001,"t2"),"HST2":(1,1,2,.001,"t2"),
       "Tstat":(1,1,1,.001,"tstat"),"Tperm":(1,1,1,.001,"tperm"),"Tlin":(1,1,1,.001,"tlin"),
@@ -24,11 +25,14 @@ ARMS={"A":(3,1,1,.001,"none"),"H":(1,1,1,.001,"none"),"H0":(0,1,1,.001,"none"),
 
 def recipe(scene,seed,prepare,arm):
     cap,pos,scale,gate,time=ARMS[arm];fs=frames(scene);bass=scene=="Bass42"
+    if arm == "C" and (bass or seed != 17):
+        raise ValueError("C is registered only for N3DV seed 17")
+    split = {"background_slots": 60000} if arm == "C" else {}
     return load_config(overrides=dict(data=dict(source_path=str(prepare/"train"),ply_path=str(prepare/"train/points3d.ply"),
         format="colmap" if bass else "transforms",frame_st=fs.start,frame_ed=fs.stop,allow_random_init=False,
         white_background=bass,resolution=2 if bass else 1),
-        skins=dict(active_sh_cap=cap,position=dict(position_bound_scale=pos,scale_upper_bound_scale=scale,temporal_offset_mode=time,temporal_basis_seed=seed)),
-        train=dict(v3_protocol=True,seed=seed,losses=dict(gate=gate)),memory=dict(joint_cache_frames=len(fs),mapping_cache_frames=len(fs),image_cache_views=4*len(fs))))
+        skins=dict(active_sh_cap=cap,position=dict(position_bound_scale=pos,scale_upper_bound_scale=scale,temporal_offset_mode=time,temporal_basis_seed=seed,**split)),
+        train=dict(v3_protocol=True,warmup_steps=0 if split else 500,seed=seed,losses=dict(gate=gate)),memory=dict(joint_cache_frames=len(fs),mapping_cache_frames=len(fs),image_cache_views=4*len(fs))))
 
 
 def git(*args):
@@ -83,8 +87,12 @@ def stage1_resume_args(resume,latest):
 
 def run(scene,seed,stage,arm,revision,resume,host):
     root=fixed(revision);prepare=root/SCENES[scene]/"prepare";base=prepare.parent/f"seed_{seed}"
+    if arm == "C":
+        if stage == "warmup" or host != "W":
+            raise ValueError("C is a W-only independent run without warmup")
+        base = base.with_name(base.name + "_C")
     run=base/("joints" if stage=="joints" else "warmup" if stage=="warmup" else "skins/"+arm)
-    cfg=recipe(scene,seed,prepare,arm if stage=="skins" else "A")
+    cfg=recipe(scene,seed,prepare,arm if stage=="skins" or arm=="C" else "A")
     seal=verify_train_paths(prepare,cfg.data)
     require_current_initialization(seal)
     if seal["scene"]!=scene:raise ValueError("Scene and prepared seal mismatch")
@@ -108,7 +116,14 @@ def run(scene,seed,stage,arm,revision,resume,host):
         if jm["seed"]!=seed or jm["joint_rng_seed"]!=seed or jm["training_seal"]!=seal["sha256"] or jm['placement_fingerprint']!=seal['placement_fingerprint']:
             raise ValueError("Parent training data or RNG seed mismatch")
         meta["parent_joints"]=seq.index_hash
-        if stage=="skins":
+        if arm == "C":
+            if seq.index["metadata"]["joint_training"] != jm:
+                raise ValueError("C parent manifest and archive disagree")
+            from DualRep_Dual.v3.static_split import background_file
+            background_file(seq)
+        if ("split" in jm) != (arm == "C"):
+            raise ValueError("Wrong foreground/full-scene parent")
+        if stage=="skins" and arm != "C":
             warm=base/"warmup/stage2/checkpoints/step_000500.pt"
             wmeta=json.loads((base/"warmup/run_manifest.json").read_text())
             if wmeta.get("status")!="completed" or wmeta["parent_joints"]!=seq.index_hash or wmeta["checkpoint_sha256"]!=file_hash(warm):
@@ -145,12 +160,12 @@ def run(scene,seed,stage,arm,revision,resume,host):
             checkpoints=run/"stage2/checkpoints"
             if checkpoints.exists() and any((checkpoints/n).exists() for n in ("latest_resume.pt","prev_resume.pt")):
                 start=resume_point(checkpoints)
-            elif stage=="skins" and (run/"fork_000500.pt").is_file():
+            elif stage=="skins" and arm != "C" and (run/"fork_000500.pt").is_file():
                 start=run/"fork_000500.pt"
             elif (run/"stage2/init_skins.pt").is_file():
                 start=run/"stage2/init_skins.pt"
             else:raise ValueError("No valid in-place recovery boundary")
-        elif stage=="skins":
+        elif stage=="skins" and arm != "C":
             start=run/"fork_000500.pt"
             fork_warmup(warm,start,cfg,seq,meta["warmup_sha256"])
         train_skins(cfg,seq,run,resume_checkpoint=start,stop_at=500 if stage=='warmup' else None,record_vram=True)

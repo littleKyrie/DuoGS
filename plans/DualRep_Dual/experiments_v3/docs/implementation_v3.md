@@ -2,6 +2,8 @@
 
 ## 0. 改动索引与恢复入口
 
+最新入口见 [V3-C006 · 5090D 独立前景骨架](#v3-c006)。
+
 | 编号 | 日期 | 范围 | 影响、证据与恢复 |
 |---|---|---|---|
 | V3-D001 | 2026-12-28 | 新建本目录 [实验总览](overview_v3.md)、[研究计划](plan_v3.md)、[方法说明](method_v3.md)、[实验方案](experiments_v3.md)、本文及 [priority_v3.csv](priority_v3.csv) / [matrix_v3.csv](matrix_v3.csv)；同步更新 [研究总纲](../../plan.md) | 仅文档立项与工程契约定义。未修改任何训练或评测源码、配置、损失、梯度及 checkpoint；保留 V1 与 V2（截至 `V2-C014` / `V2-D011`）全部历史归档只读不动。源码参照当前分支 `HEAD`，回退只需移除 `experiments_v3/` 并还原 `plan.md` 导航段。 |
@@ -149,7 +151,7 @@ Linux 同一批处理入口：`/path/to/DuoGS/.venv/bin/python plans/DualRep_Dua
 2. 队列为每一项写 `config_resolved.yaml`。可独立执行 `DualRep_Dual.v3.single --stage joints --config <yaml> --output <parent_run>`；再以 `--stage warmup --config <A_yaml> --joints <parent_run>/stage1/joints --output <warmup_run>` 预热；最后 `--stage skins --config <arm_yaml> --joints <archive> --warmup <warmup_run>/stage2/checkpoints/step_000500.pt --warm-sha256 <实际SHA> --output <arm_run>`。独立启动任务中断时重复**原命令**并加 `--resume`，不需要队列收据或 Git。可先给同一命令加 `--dry-run`；临时工程调试另用 `--stage skins --smoke-steps 5 --config <小规模yaml> --joints <只读archive>`，不能指定正式输出。`DualRep_Dual.v3.operations <scene> <stage> --arm <arm> --host <host> --revision <sha>` 默认只打印配方，不写正式目录。
 3. `DualRep_Dual.v3.preflight <scene> <arm> <prepare> <joints> <warmup> <new_profile.json> --warm-sha256 <sha> --host <host> --revision <sha>` 默认只预览；明确 `--measure` 才执行 500 预热 + 500 热步校准。准入 JSON 有 `revision,host,tasks`，每个 task 指向 `receipt,sha256`；该收据绑定 `prepare,train_seal,scene,arm,gpu,host,revision,hot_steps,sec_per_step,parent_hours,warmup_hours,startup_hours`，以及各自含 `path,sha256` 的 `profile_ref,resume_ref,roundtrip_ref`。三项实测资料必须对应同配置、设备与训练数据；没有真实强制中断与回传资料，不生成或伪填准入。
 4. `DualRep_Dual.v3.archive pack <主仓库v3> Bass42 17 <new_bundle.zip> --arms A H --host L`；在 5080 用 `archive import <bundle> <新的incoming子目录> --sha256 <发送方输出SHA>`。训练数据不随包外传，评分读取本地对应已签名开发树。归档和评分不要对同名目录覆写。
-5. `DualRep_Dual.v3.scoring <prepare> <new_scores_dir> --checkpoint <step_pt> --joints <parent> --degree 1`；Bass42 还需 `--baseline <同父baseline_step> --baseline-degree 1 --duogs-ref <密集逐帧PLY> --ftgs-ref <第二密集逐帧PLY>`。N3DV 外部可用 `--external <带签名FTGS导出目录>` 替代 checkpoint。终点评估 `DualRep_Dual.v3.terminal <checkpoint> <joints> <prepare> <new_json>`，只读四个训练视角；配对与判断见 `DualRep_Dual.v3.decision --help`。全表汇总 `DualRep_Dual.v3.summary <42项状态清单.json> <新汇总目录>`，只有实际评分完备才接受 completed；本机归档只作几何代理，非独立真值。
+5. `DualRep_Dual.v3.scoring <prepare> <new_scores_dir> --checkpoint <step_pt> --joints <parent> --degree 1`；Bass42 还需 `--baseline <同父baseline_step> --baseline-degree 1 --duogs-ref <密集逐帧PLY> --ftgs-ref <第二密集逐帧PLY>`。N3DV 外部可用 `--external <带签名FTGS导出目录>` 替代 checkpoint。终点评估 `DualRep_Dual.v3.terminal <checkpoint> <joints> <prepare> <new_json>`，只读四个训练视角；配对与判断见 `DualRep_Dual.v3.decision --help`。全表汇总 `DualRep_Dual.v3.summary <44项状态清单.json> <新汇总目录>`，只有实际评分完备才接受 completed；本机归档只作几何代理，非独立真值。
 
 ### 本机实测与明确的未通过项
 
@@ -286,3 +288,23 @@ R3 指定 GPU replay 首个连续 500→509 已真实完成，但 Windows uv/ven
 3. 最大绝对误差不超过 `0.015`。
 
 不做降采样、取整、裁剪、删除异常点、聚合相机或通道平均。指标保存逐图原始数值和三项判断；这是一项工程验收协议，并不证明所有小于阈值的局部误差一定来自截断，也不是任意场景的理论界。逐步标量 Loss 仍为 `allclose(atol=2e-5, rtol=2e-4)`；张量、Adam、离散值、两次强停零误差重载、采样时间线、相机/形状与归档身份验证未放宽。沿用 v5 进程/归档格式；新准入必须绑定新 RGB 协议标记与当前源码身份。旧 C003-R1 单像素失败保留为历史，按新公式离线重算不是新 probe 或回传凭证。本次仅申请 B 的预提交 replay 与 local_loopback；不涉及跨机、热步出票、Git 提交或正式发车。
+
+<a id="v3-c006"></a>
+
+### V3-C006 · 5090D 独立前景骨架（2026-12-29）
+
+替代同日 V3-C005 的共同骨架分叉。C005 在 Stage-2 才划分静动态，背景已占用 Joints，故撤销其 A/C 配对与共同预热。旧版合成结果不作为新版验收。
+
+1. 已封印的四机训练 RGB 和 common-grid RoMa 点云仅作为输入。v3/static_split.py 在训练 Joints 前，对各训练相机 50 帧做逐像素时间中值差分，最大通道差超过 20，3×3 开运算和 11×11 闭运算后填充面积至少 64 的外轮廓。首帧点投影命中至少三机前景才进 Joints。至少三机可投影且没有前景命中的点单独存入 background.npz。混合边界点舍弃，空掩膜、全图掩膜或点数不足报错。检查 seed_17_C/joints/split/ 下的黑底前景图和 split.json。长时间静止的主体可能漏检，阴影、火焰、遮挡和曝光变化可能误检。
+2. Stage-1 仅读取前景点和黑底前景图。Stage-2 从第 1 步起用全图 RGB 监督。默认 6 万前景 Skins 按原流程绑定前景骨架，6 万背景高斯无 owner、无邻居，使用 FreeTimeGS++ 显式速度形式 μ(t)=μ₀+(t−τ)v、时间高斯透明度、常驻门、SH、独立旋转和尺度。速度初值零，时间中心均匀铺开。两组在同一光栅器中按深度合成。参考本机 FreeTimeGSPlusPlus/ftgspp/models/gaussians.py 的表征，不含原生光流初始化、颜色校正、速度场网络或重定位训练。预算均分是初始选择。
+3. 新提交同步后在 W 主仓库执行，默认 Cook50、Flame50。独立 C 没有共同预热收据，直接使用固定 worktree 和单卡锁，不走旧的共同预热准入或耗时裁剪。手动单场用 --units W_CC 或 --units W_FC 取代 --standalone-c。单项入口 single 的 joints 和 skins 均使用 C 配置，后者传前景 --joints，无 --warmup。恢复用原组目录和 --resume。检查点包含背景参数、时间状态、Adam、调度器和 RNG，旧 C005 不兼容。整机回传用 archive pack-host W 对应的整机命令，评分指定 seed_17_C/joints/stage1/joints 和 skins/C 的模型，SH3 全图及运动、静态区域单独出表。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$run = 'plans/DualRep_Dual/experiments_v3/scripts/run_v3.py'
+& $py $run --host W --standalone-c
+$gpu = (nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader).Trim()
+& $py $run --host W --standalone-c --revision (git rev-parse HEAD) --gpus $gpu --execute
+```
+
+**本地验收。** 独立审查后补充了 C 父归档与背景哈希检查，恢复排除旧 fork。V3 合成测试 66 项通过。5080 临时合成 CUDA 联合渲染从零更新 9 步，在第 3、6 步保存重载，背景速度与前景偏移梯度非零。日志管道返回非零，直接复跑 Python 退出码为 0，仍有临时内核缓存写入警告。记录见本地 DualRep_Dual/tests/C006.log。5090D 队列仅预览，未验证真实掩膜、正式训练或效果。

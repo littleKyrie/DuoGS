@@ -83,6 +83,12 @@ class SkinSystem(nn.Module):
 
         # Combine spatial and temporal states without breaking parameter gradients.
         state = self.position.evaluate(frame)
+        if hasattr(self.position, "bg_velocity"):
+            # FreeTimeGS++ explicit linear trace in seconds, no joint transport.
+            velocity = self.position.bg_velocity
+            b = len(velocity)
+            dt = sequence.time(frame) - self.appearance.times[-b:]
+            state.xyz = torch.cat((state.xyz[:-b], self.position.bg_means + dt * velocity))
         return GaussianView(
             state,
             self.appearance.opacity_at(sequence.time(frame)),

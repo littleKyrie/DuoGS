@@ -28,14 +28,21 @@ def native_endpoints(folder,row,revision,steps):
     for r in index['frames']:
         path=(joints/r["file"]).resolve()
         if joints.resolve() not in path.parents or file_hash(path)!=r["sha256"]:raise ValueError("Parent shard changed")
-    warm=seed/"warmup";wm=run_meta(warm,row,"warmup",revision);wpath=warm/"stage2/checkpoints/step_000500.pt"
-    w=read_receipt(wpath)
-    if (wm["status"]!="completed" or w["step"]!=500 or w["identity"]!=stable_run(wm) or
-            wm["checkpoint_sha256"]!=w["checkpoint_sha256"] or wm["parent_joints"]!=parent_hash):
-        raise ValueError("Producer warmup not complete")
-    if (meta["parent_joints"]!=parent_hash or meta["warmup_sha256"]!=w["checkpoint_sha256"] or
-            len({m["placement_fingerprint"] for m in (jm,wm,meta)})!=1):
-        raise ValueError("Producer parent/warmup/data identity mismatch")
+    if row["arm"] == "C":
+        split = index["metadata"]["joint_training"]["split"]
+        if (meta["parent_joints"] != parent_hash or meta.get("warmup_sha256") is not None
+                or jm["placement_fingerprint"] != meta["placement_fingerprint"]
+                or file_hash(parent/"split/background.npz") != split["files"]["background.npz"]):
+            raise ValueError("Invalid C foreground parent or background")
+    else:
+        warm=seed/"warmup";wm=run_meta(warm,row,"warmup",revision);wpath=warm/"stage2/checkpoints/step_000500.pt"
+        w=read_receipt(wpath)
+        if (wm["status"]!="completed" or w["step"]!=500 or w["identity"]!=stable_run(wm) or
+                wm["checkpoint_sha256"]!=w["checkpoint_sha256"] or wm["parent_joints"]!=parent_hash):
+            raise ValueError("Producer warmup not complete")
+        if (meta["parent_joints"]!=parent_hash or meta["warmup_sha256"]!=w["checkpoint_sha256"] or
+                len({m["placement_fingerprint"] for m in (jm,wm,meta)})!=1):
+            raise ValueError("Producer parent/warmup/data identity mismatch")
     out={}
     for step in steps:
         p=folder/"stage2/checkpoints"/f"step_{step:06d}.pt";r=read_receipt(p)
@@ -62,7 +69,7 @@ def actual_status(root,row):
     root=Path(root)
     task=root/"status"/(row["task_id"]+".json");data=json.loads(task.read_text())
     if data["task_id"]!=row["task_id"] or data["host"]!=row["host"]:raise ValueError("Queue task identity differs")
-    folder=root/"external"/SCENES[row["scene"]]/"FTGS" if row["kind"]=="external" else root/SCENES[row["scene"]]/f"seed_{row['seed']}"/"skins"/row["arm"]
+    folder=root/"external"/SCENES[row["scene"]]/"FTGS" if row["kind"]=="external" else root/SCENES[row["scene"]]/(f"seed_{row['seed']}" + ("_C" if row["arm"] == "C" else ""))/"skins"/row["arm"]
     status=data["status"];endpoints={}
     if status=="completed":
         endpoints={"30000":external_endpoint(folder,row,data["revision"])} if row["kind"]=="external" else native_endpoints(folder,row,data["revision"],(15000,30000))

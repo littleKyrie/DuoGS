@@ -26,7 +26,15 @@ def seed_rng(seed):
 
 def build_system(config, joint_trajectory):
     # Initialize the skins position parameters from the frozen joints based on the skin configuration.
-    seeds = initialize_skins(joint_trajectory, config.skins, config.train.seed)
+    count = config.skins.position.get("background_slots", 0)
+    if count:
+        from dataclasses import replace
+        from DualRep_Dual.v3.static_split import append_background
+        dynamic = replace(config.skins, budget=config.skins.budget - count)
+        seeds = initialize_skins(joint_trajectory, dynamic, config.train.seed)
+        seeds = append_background(seeds, joint_trajectory, count, config.train.seed)
+    else:
+        seeds = initialize_skins(joint_trajectory, config.skins, config.train.seed)
     
     # Create the position strategy between skin and its owner joint.
     # Build the corresponding learnable spatial parameters of the strategy.
@@ -213,6 +221,8 @@ def train_skins(config, joint_trajectory, run, resume_checkpoint=None, *, record
                     loss=float(loss.detach()),
                     terms={k: float(v.detach()) for k, v in terms.items()}
                 )
+                if hasattr(model.position, "background_mask"):
+                    record.update(background_slots=model.position.background_count, split_sha256=model.position.basis_digest)
                 if config.train.v3_protocol and record_vram:
                     torch.cuda.synchronize(device)
                     clock = wall_time.perf_counter()

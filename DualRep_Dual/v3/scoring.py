@@ -63,7 +63,11 @@ def subject(ckpt,joints,readout):
     seq=load_joint_trajectory(joints,2);seq.verify_integrity()
     endpoint=read_receipt(ckpt)
     model,c,p=SkinTrainingResume().load_model(ckpt,seq,'cuda')
-    if p["step"] not in (15000,30000) or not c.train.v3_protocol or not p.get("v3_warmup_sha256"):
+    independent = bool(c.skins.position.get("background_slots"))
+    if independent and (endpoint["identity"]["arm"] != "C" or c.train.warmup_steps or
+                        "split" not in seq.index["metadata"]["joint_training"]):
+        raise ValueError("Invalid independent C checkpoint")
+    if p["step"] not in (15000,30000) or not c.train.v3_protocol or independent == bool(p.get("v3_warmup_sha256")):
         raise ValueError("Only frozen 15k or 30k V3 branch checkpoints are scoreable")
     active=model.appearance.active_sh_cap
     degree=active if readout is None else readout
@@ -72,7 +76,7 @@ def subject(ckpt,joints,readout):
     if (endpoint["step"]!=p["step"] or endpoint["cap"]!=active or endpoint["identity"]["recipe_sha"]!=procedure_identity(c)
             or any(meta.get(k)!=v for k,v in endpoint["identity"].items())):
         raise ValueError("Incorrect step/arm or incompatible immutable endpoint")
-    if (meta["parent_joints"]!=seq.index_hash or meta["warmup_sha256"]!=p["v3_warmup_sha256"]
+    if (meta["parent_joints"]!=seq.index_hash or meta.get("warmup_sha256")!=p["v3_warmup_sha256"]
             or (p["step"]==30000 and meta.get("checkpoint_sha256")!=file_hash(ckpt))):
         raise ValueError("Checkpoint not matched to parent/run")
     return model,seq,c,p["step"],degree,meta
