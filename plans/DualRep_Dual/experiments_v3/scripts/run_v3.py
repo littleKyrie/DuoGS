@@ -16,6 +16,17 @@ def git(directory,*args):
 def main():
     parser=argparse.ArgumentParser(add_help=False);parser.add_argument("--revision");parser.add_argument("--execute",action="store_true")
     a,other=parser.parse_known_args()
+    args = sys.argv[1:]
+    if a.execute and "--all-w" in args:
+        if not a.revision:
+            a.revision = git(ROOT, "rev-parse", "HEAD")
+            args.extend(["--revision", a.revision])
+        if not any(x == "--gpus" or x.startswith("--gpus=") for x in args):
+            cards = subprocess.check_output(["nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader"], text=True).split()
+            if len(cards) != 1:
+                parser.error("Specify a single 5090D UUID via --gpus")
+            args.extend(["--gpus", cards[0]])
+        print("W revision", a.revision, flush=True)
     common=Path(git(ROOT,"rev-parse","--path-format=absolute","--git-common-dir")).resolve().parent
     target=ROOT
     if a.execute:
@@ -31,7 +42,7 @@ def main():
             raise ValueError("Fixed worktree is not clean and detached; will not overwrite it")
     python=common/(".venv/Scripts/python.exe" if os.name=="nt" else ".venv/bin/python")
     env=dict(os.environ,OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="2",PYTHONDONTWRITEBYTECODE="1")
-    return subprocess.run([str(python),"-B","-m","DualRep_Dual.v3.queue",*sys.argv[1:]],cwd=target,env=env).returncode
+    return subprocess.run([str(python),"-B","-m","DualRep_Dual.v3.queue",*args],cwd=target,env=env).returncode
 
 
 if __name__=="__main__":sys.exit(main())

@@ -2,7 +2,7 @@
 
 ## 0. 改动索引与恢复入口
 
-最新入口见 [V3-C006 · 5090D 独立前景骨架](#v3-c006)。
+最新入口见 [V3-C007 · 5090D 六项队列](#v3-c007)。
 
 | 编号 | 日期 | 范围 | 影响、证据与恢复 |
 |---|---|---|---|
@@ -308,3 +308,20 @@ $gpu = (nvidia-smi -i 0 --query-gpu=uuid --format=csv,noheader).Trim()
 ```
 
 **本地验收。** 独立审查后补充了 C 父归档与背景哈希检查，恢复排除旧 fork。V3 合成测试 66 项通过。5080 临时合成 CUDA 联合渲染从零更新 9 步，在第 3、6 步保存重载，背景速度与前景偏移梯度非零。日志管道返回非零，直接复跑 Python 退出码为 0，仍有临时内核缓存写入警告。记录见本地 DualRep_Dual/tests/C006.log。5090D 队列仅预览，未验证真实掩膜、正式训练或效果。
+
+<a id="v3-c007"></a>
+
+### V3-C007 · 5090D 六项队列（2026-12-29）
+
+恢复原定 Cook50 A/H、Flame50 A/H，再追加 Cook50 C、Flame50 C。替代 C006 的默认调度，仅 C 使用独立前景骨架和自由背景，算法与检查点格式不变。A/H 仍在同一场景的 seed_17 下复用骨架及 500 步预热，C 只访问 seed_17_C。旧 --standalone-c 保留给只补 C 的情况。
+
+在已同步本提交的 5090D 主仓库运行以下命令。去掉 --execute 可仅预览。
+
+```powershell
+& .\.venv\Scripts\python.exe plans/DualRep_Dual/experiments_v3/scripts/run_v3.py --host W --all-w --execute
+```
+
+自动固定启动时 HEAD，若多张卡则加 --gpus 指定一个 UUID。默认 --data-root F:\datasets\Neural_3D，--external-repo E:\3dgs-exp\FreeTimeGSPlusPlus，--checkpoints-dir E:\3dgs-exp\checkpoints。每场首次使用时提取训练机位并执行 RoMa 初始化，已有封印交由训练入口校验。数据准备日志在 prepare/logs 下。该场失败时保留记录并继续另一场。
+
+--all-w 明确选择完整六项，不按时间预算裁剪。默认不要求硬件收据，未实测五天内能否完成。显式提供 --admission 时先校验原四项 A/H 的硬件收据与预算。仅 C 不依赖共同预热。中断后用原提交和原命令恢复，保留 failure.json 的分支需先排查。回退可沿用 --units W_CAH W_FAH 及原准入参数。
+本机 Python 入口已预览六项，V3 合成测试通过。DualRep_Dual/tests/test_v3_w_queue.py 模拟了全部完成和 Cook50 准备失败两条路径，核对了 C 无预热且 Flame50 可独立继续。未运行真实 5090D 训练。

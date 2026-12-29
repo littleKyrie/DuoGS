@@ -223,7 +223,33 @@ def reusable_external(run,row,revision):
     return True
 
 
-def execute(queues,host,revision,external_repo=None,admission=None):
+def prepare_w_scene(root, scene, env, inputs):
+    raw, repo, weights = inputs
+    target = root / SCENES[scene] / "prepare"
+    if (target / "train_seal.json").exists():
+        return  # operations verifies the sealed inputs before each stage.
+    source = raw / {"Cook50": "cook_spinach", "Flame50": "flame_steak"}[scene]
+    commands = []
+    if not (target / "train_extracted.json").exists():
+        commands.append(["DualRep_Dual.v3.dataset", scene, "train", str(source), str(target)])
+    commands.append(["DualRep_Dual.v3.roma", "initialize", str(target), str(repo),
+                     "--checkpoints-dir", str(weights), "--track-mode", "common-grid"])
+    logs = target / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    for command in commands:
+        cmd = [sys.executable, "-m", *command]
+        log = logs / f"prepare_{time.time_ns()}.log"
+        print(scene, command[0], log, flush=True)
+        with log.open("x", encoding="utf8") as stream:
+            stream.write(json.dumps(cmd) + "\n")
+            stream.flush()
+            result = subprocess.run(cmd, cwd=PROJECT_ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT)
+            stream.write(f"\nexit={result.returncode}\n")
+        if result.returncode:
+            raise RuntimeError(f"Preparation failed ({result.returncode}): {log}")
+
+
+def execute(queues,host,revision,external_repo=None,admission=None,inputs=None):
     root=fixed(revision);epoch=None
     inventory={x.strip() for x in subprocess.check_output(["nvidia-smi","--query-gpu=uuid","--format=csv,noheader"],text=True).splitlines()}
     if not set(queues)<=inventory:raise ValueError("Missing physical GPU UUID")
@@ -237,6 +263,7 @@ def execute(queues,host,revision,external_repo=None,admission=None):
     def lane(gpu,rows):
         env=dict(os.environ,**THREADS);env['CUDA_VISIBLE_DEVICES']=gpu;env['DUALREP_V3_REVISION']=revision
         failed={};done=[]
+        preparations = {}
         with lock(root/"locks"/(gpu+".lock"),False):
             for row in rows:
                 id_=row["task_id"];unit=row["admit_unit"]
@@ -249,6 +276,16 @@ def execute(queues,host,revision,external_repo=None,admission=None):
                 if independent:
                     base = base.with_name(base.name + "_C")
                 try:
+                    if inputs:
+                        if scene not in preparations:
+                            try:
+                                prepare_w_scene(root, scene, env, inputs)
+                                preparations[scene] = None
+                            except Exception as error:
+                                preparations[scene] = str(error)
+                        if preparations[scene] is not None:
+                            raise RuntimeError(preparations[scene])
+                        print("Running", id_, flush=True)
                     if row["kind"]=="external":
                         run=root/'external'/SCENES[scene]/'FTGS'
                         if reusable_external(run,row,revision):
@@ -295,11 +332,18 @@ def main():
     p=argparse.ArgumentParser();p.add_argument("--host",required=True,choices="LWB")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--units", nargs="+")
+    group.add_argument("--all-w", action="store_true", help="Run the four W A/H tasks followed by both independent C tasks")
+    p.add_argument("--data-root", type=Path, default=Path("F:/datasets/Neural_3D"))
+    p.add_argument("--checkpoints-dir", type=Path, default=Path("E:/3dgs-exp/checkpoints"))
     group.add_argument("--standalone-c", action="store_true", help="W only: foreground-only Joints and free background Gaussians")
     p.add_argument("--gpus",nargs="+")
     p.add_argument("--revision");p.add_argument("--admission",type=Path);p.add_argument("--external-repo",type=Path)
     p.add_argument('--fallback-units',nargs='+',help='Explicit pre-authorized alternate units; still need independent measured receipts')
     p.add_argument('--execute',action='store_true');a=p.parse_args()
+    if a.all_w:
+        if a.host != "W" or a.fallback_units:
+            p.error("--all-w requires W without fallback units")
+        a.units = ["W_CAH", "W_FAH", "W_CC", "W_FC"]
     if a.standalone_c:
         if a.host != "W":
             p.error("--standalone-c requires --host W")
@@ -310,6 +354,22 @@ def main():
     queues=select(rows,units,devices)
     print(json.dumps({k:[r["task_id"] for r in v] for k,v in queues.items()},indent=2))
     if not a.execute:return
+    if not a.all_w and a.host == "W" and set(units) & {"W_CC", "W_FC"} and set(units) - {"W_CC", "W_FC"}:
+        p.error("Use --all-w for A/H plus independent C")
+    if a.all_w:
+        if not a.gpus or len(a.gpus) != 1 or not a.revision:
+            p.error("W requires one GPU UUID and a revision")
+        if a.admission:
+            # The shared-warmup receipt only covers the original A/H lanes.
+            original = select(rows, ["W_CAH", "W_FAH"], devices)
+            admit(original, json.loads(a.admission.read_text("utf8")), a.revision, "W", fixed(a.revision))
+        else:
+            print("Explicit six-task run without hardware receipt or budget trimming", flush=True)
+        inputs = (a.data_root.resolve(), (a.external_repo or Path("E:/3dgs-exp/FreeTimeGSPlusPlus")).resolve(),
+                  a.checkpoints_dir.resolve())
+        if not execute(queues, "W", a.revision, inputs=inputs):
+            sys.exit(1)
+        return
     if a.host == "W" and set(units) <= {"W_CC", "W_FC"}:
         if not a.gpus or len(a.gpus) != 1 or not a.revision:
             p.error("Standalone C requires one physical GPU UUID and revision")
